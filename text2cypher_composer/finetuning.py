@@ -156,9 +156,11 @@ def finetune_lora(
     dataset = Dataset.from_list(pairs)
 
     def preprocess(example):
-        text = example["prompt"] + example["completion"]
+        # Append the EOS token so the model learns where the query ends.
+        # Mask labels with the attention mask instead of pad_token_id, which can be equal to eos_token_id.
+        text = example["prompt"] + example["completion"] + tokenizer.eos_token
         encoding = tokenizer(text, max_length=config.max_length, truncation=True, padding="max_length")
-        labels = [tok if tok != tokenizer.pad_token_id else -100 for tok in encoding["input_ids"]]
+        labels = [tok if m == 1 else -100 for tok, m in zip(encoding["input_ids"], encoding["attention_mask"])]
         prompt_len = len(tokenizer(example["prompt"])["input_ids"])
         labels[:prompt_len] = [-100] * prompt_len
         encoding["labels"] = labels
