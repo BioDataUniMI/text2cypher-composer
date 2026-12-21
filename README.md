@@ -483,6 +483,9 @@ Options (all rejected with `ValueError` if `rag_judge` is False):
 - `rag_judge_filter` (default `True`): drop examples judged not useful.
 - `rag_judge_min_score`: also drop examples scored below this threshold (0–10).
 - `rag_judge_min_keep` (default `0`): never keep fewer than this many examples.
+- `rag_judge_max_keep`: keep at most this many examples, the best scored. Combine it with a larger
+  `n_results` to over-retrieve and let the judge pick the best k (e.g. `n_results=10`,
+  `rag_judge_filter=False`, `rag_judge_max_keep=3`: always exactly 3 examples).
 - `rag_judge_criteria`: free-text extra guidance for the judge.
 - `rag_judge_method` (default `"json_schema"`): `"text"` lets the judge answer freely and end with a
   JSON object that is validated afterwards. Use it for models that judge worse under schema-constrained

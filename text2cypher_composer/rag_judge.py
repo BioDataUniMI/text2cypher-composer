@@ -128,6 +128,7 @@ def judge_examples(
     min_keep: int = 0,
     criteria: Optional[str] = None,
     method: str = "json_schema",
+    max_keep: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Judge, rerank, and/or filter the examples in `retrieved` with `llm` as the judge.
 
@@ -150,6 +151,10 @@ def judge_examples(
             model answers freely and ends with a JSON object, which is extracted and validated
             afterwards. Use "text" for models whose judgments degrade under schema-constrained
             decoding (e.g. gpt-oss on Ollama); "text" only requires `.invoke()`.
+        max_keep: keep at most this many examples: the best by `relevance_score` (ties keep
+            similarity order). Applied after filtering and `min_keep`; with `rerank=False` the
+            survivors stay in similarity order. Use it to over-retrieve (a larger
+            `n_results`) and let the judge pick the best k.
 
     Returns:
         A new `retrieved` dict (same shape as `retrieve_examples`'s: `examples_text`,
@@ -163,6 +168,10 @@ def judge_examples(
         raise ValueError("`min_score` must be between 0 and 10.")
     if min_keep < 0:
         raise ValueError("`min_keep` must be >= 0.")
+    if max_keep is not None and max_keep < 1:
+        raise ValueError("`max_keep` must be >= 1.")
+    if max_keep is not None and max_keep < min_keep:
+        raise ValueError("`max_keep` must be >= `min_keep`.")
     if method not in JUDGE_METHODS:
         raise ValueError(f"`method` must be one of {JUDGE_METHODS}, got {method!r}.")
     if "examples" not in retrieved:
@@ -222,6 +231,9 @@ def judge_examples(
                 break
             if i not in kept:
                 kept.append(i)
+
+    if max_keep is not None and len(kept) > max_keep:
+        kept = sorted(kept, key=lambda i: (-judgments[i]["relevance_score"], i))[:max_keep]
 
     if rerank:
         kept.sort(key=lambda i: (-judgments[i]["relevance_score"], i))

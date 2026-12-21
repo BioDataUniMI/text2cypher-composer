@@ -228,3 +228,17 @@ def test_run_passes_rag_judge_method_and_rejects_it_without_rag_judge():
     with pytest.raises(ValueError):
         run(input_NL="q", model=RunnableLambda(lambda _: ""), database={}, technique="RAG",
             dataset="root", rag_judge_method="text")
+
+
+def test_judge_max_keep_keeps_the_best_scored():
+    llm = _fake_llm(ExampleJudgments(judgments=[_j(0, 3, True), _j(1, 9, True), _j(2, 6, True), _j(3, 8, True)]))
+    out = judge_examples(llm, "q", build_retrieved(_examples(4)), filter_unhelpful=False, max_keep=2)
+    assert out["example_ids"] == ["1hop/question_1.txt", "1hop/question_3.txt"]
+
+    out = judge_examples(llm, "q", build_retrieved(_examples(4)), filter_unhelpful=False, rerank=False, max_keep=2)
+    assert out["example_ids"] == ["1hop/question_1.txt", "1hop/question_3.txt"]
+
+    with pytest.raises(ValueError):
+        judge_examples(llm, "q", build_retrieved(_examples(4)), max_keep=0)
+    with pytest.raises(ValueError):
+        judge_examples(llm, "q", build_retrieved(_examples(4)), min_keep=3, max_keep=2)

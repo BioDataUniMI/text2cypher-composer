@@ -386,6 +386,7 @@ def run(
     rag_judge_filter: bool = True,
     rag_judge_min_score: Optional[int] = None,
     rag_judge_min_keep: int = 0,
+    rag_judge_max_keep: Optional[int] = None,
     rag_judge_criteria: Optional[str] = None,
     rag_judge_method: str = "json_schema",
     dry_run: bool = False,
@@ -572,6 +573,9 @@ def run(
         rag_judge_min_score: also drop examples scored below this (0-10).
         rag_judge_min_keep: never keep fewer than this many examples
             (default 0).
+        rag_judge_max_keep: keep at most this many examples, the best
+            scored (e.g. retrieve 10 with `n_results=10` and keep the best
+            3). Default: no cap.
         rag_judge_criteria: free-text extra guidance for the judge.
         rag_judge_method: "json_schema" (default, provider-constrained
             structured output) or "text" (free answer ending in JSON,
@@ -716,9 +720,12 @@ def run(
         or not rag_judge_filter
         or rag_judge_min_keep != 0
         or rag_judge_method != "json_schema"
+        or rag_judge_max_keep is not None
     ):
         raise ValueError("`rag_judge_*` options were provided but `rag_judge` is False.")
-    if rag_judge and not (rag_judge_rerank or rag_judge_filter or rag_judge_min_score is not None):
+    if rag_judge and not (
+        rag_judge_rerank or rag_judge_filter or rag_judge_min_score is not None or rag_judge_max_keep is not None
+    ):
         raise ValueError(
             "`rag_judge=True` with `rag_judge_rerank=False`, `rag_judge_filter=False` and no "
             "`rag_judge_min_score` would change nothing: enable reranking or filtering."
@@ -744,6 +751,7 @@ def run(
                 filter_unhelpful=rag_judge_filter,
                 min_score=rag_judge_min_score,
                 min_keep=rag_judge_min_keep,
+                max_keep=rag_judge_max_keep,
                 criteria=rag_judge_criteria,
                 method=rag_judge_method,
             )
