@@ -11,6 +11,7 @@ from .graph_db import DatabaseLike, resolve_database
 from .llm import ModelLike, resolve_model, resolve_pruning_model
 from .prompts import messages_for
 from .rag import RAGDataset, resolve_adaptive_rag_levels
+from .rag_judge import judge_examples
 from .rescue import build_error_message, needs_rescue, rescue_messages
 from .schema_modes import resolve_cascade_mode_levels, resolve_schema_text
 from .tokens import count_message_tokens
@@ -379,6 +380,13 @@ def run(
     self_verification: bool = False,
     verification_model: Optional[ModelLike] = None,
     verification_criteria: Optional[str] = None,
+    rag_judge: bool = False,
+    rag_judge_model: Optional[ModelLike] = None,
+    rag_judge_rerank: bool = True,
+    rag_judge_filter: bool = True,
+    rag_judge_min_score: Optional[int] = None,
+    rag_judge_min_keep: int = 0,
+    rag_judge_criteria: Optional[str] = None,
     dry_run: bool = False,
 ) -> Text2CypherResult:
     """Translate a natural-language question into Cypher and run it.
@@ -547,6 +555,25 @@ def run(
             units"), on top of "does this query answer the question".
             Ignored (and rejected with `ValueError` if passed) when
             `self_verification` is False.
+        rag_judge: if True, add an LLM-as-a-judge step after RAG retrieval:
+            one extra LLM call scores every retrieved example (0-10) and
+            flags whether it is `useful` for the input question, then the
+            examples are reranked by score and the unhelpful ones dropped
+            (see `rag_judge.judge_examples`). Only for RAG-using techniques.
+            With `adaptive_rag`, each rung tried is judged. Also runs under
+            `dry_run`. The judgments are in
+            `result.retrieved_examples["judgments"]`.
+        rag_judge_model: the judge model (id or LangChain chat model);
+            defaults to `model`.
+        rag_judge_rerank: reorder kept examples by the judge's score
+            (default True); if False, keep similarity order.
+        rag_judge_filter: drop examples judged not useful (default True).
+        rag_judge_min_score: also drop examples scored below this (0-10).
+        rag_judge_min_keep: never keep fewer than this many examples
+            (default 0).
+        rag_judge_criteria: free-text extra guidance for the judge.
+            All `rag_judge_*` options are rejected with `ValueError` if
+            `rag_judge` is False.
         dry_run: if True, build and return the fully-instantiated `prompt`
             (schema resolved, RAG examples retrieved, exactly as it would be
             for a real call) but stop there — no generation call, no Cypher
@@ -674,6 +701,22 @@ def run(
             "`verification_model`/`verification_criteria` were provided but `self_verification` "
             "is False."
         )
+    if rag_judge and not uses_rag:
+        raise ValueError(f"`rag_judge` requires technique='{technique.value}' to use RAG.")
+    if not rag_judge and (
+        rag_judge_model is not None
+        or rag_judge_min_score is not None
+        or rag_judge_criteria is not None
+        or not rag_judge_rerank
+        or not rag_judge_filter
+        or rag_judge_min_keep != 0
+    ):
+        raise ValueError("`rag_judge_*` options were provided but `rag_judge` is False.")
+    if rag_judge and not (rag_judge_rerank or rag_judge_filter or rag_judge_min_score is not None):
+        raise ValueError(
+            "`rag_judge=True` with `rag_judge_rerank=False`, `rag_judge_filter=False` and no "
+            "`rag_judge_min_score` would change nothing: enable reranking or filtering."
+        )
     cascade_strategy = CascadeStrategy(cascade_strategy)
 
     graph = resolve_database(database)
@@ -682,6 +725,21 @@ def run(
     verification_llm = None
     if self_verification:
         verification_llm = resolve_pruning_model(verification_model if verification_model is not None else model)
+    judge = None
+    if rag_judge:
+        judge_llm = resolve_pruning_model(rag_judge_model if rag_judge_model is not None else model)
+
+        def judge(retrieved_examples: Dict[str, Any]) -> Dict[str, Any]:
+            return judge_examples(
+                judge_llm,
+                input_NL,
+                retrieved_examples,
+                rerank=rag_judge_rerank,
+                filter_unhelpful=rag_judge_filter,
+                min_score=rag_judge_min_score,
+                min_keep=rag_judge_min_keep,
+                criteria=rag_judge_criteria,
+            )
 
     schema_text = None
     schema_levels = None
@@ -728,6 +786,8 @@ def run(
             retrieved = rag_levels[0][1]
         else:
             retrieved = rag_dataset.retrieve_examples(input_NL, with_output=with_output)
+            if judge is not None:
+                retrieved = judge(retrieved)
             format_kwargs["examples"] = retrieved["examples_text"]
 
     prompt_template = ChatPromptTemplate.from_messages(messages_for(technique))
@@ -784,6 +844,8 @@ def run(
         # adaptive_rag and rescue_prompt are mutually exclusive (validated above), so every
         # rung here is a single clean attempt, never followed by an error-aware fix-up retry.
         for i, (level, retrieved_level) in enumerate(rag_levels):
+            if judge is not None:
+                retrieved_level = judge(retrieved_level)
             level_kwargs = {**format_kwargs, "examples": retrieved_level["examples_text"]}
             attempt = _generate_execute_and_rescue(
                 llm, prompt_template, level_kwargs, model_name, graph, uses_schema, uses_rag,

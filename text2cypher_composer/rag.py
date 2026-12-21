@@ -242,7 +242,7 @@ class RAGDataset:
         number of examples per rung without mutating the dataset.
 
         Returns a dict with `examples_text` (ready to interpolate into a
-        prompt), plus `example_ids`/`example_distances` for traceability.
+        prompt), `example_ids`/`example_distances` for traceability, and `examples` — the same examples as structured dicts (`id`, `question`, `cypher`, `distance`, plus `output` for "+O" techniques), in similarity order — which is what `rag_judge.judge_examples` reranks and filters.
         """
         query_embedding = self.embedder.embed_query(question)
         results = self.collection.query(
@@ -255,22 +255,19 @@ class RAGDataset:
         metas = results["metadatas"][0]
         dists = results.get("distances", [[None] * len(docs)])[0]
 
-        parts: List[str] = []
-        example_ids: List[str] = []
-        example_distances: List[float] = []
-
+        examples: List[Dict[str, Any]] = []
         for doc, meta, dist in zip(docs, metas, dists):
             source = meta["source"]
-            example_ids.append(source)
-            example_distances.append(dist)
 
             cypher_file = self._cypher_file(source)
             if not cypher_file.exists():
                 raise FileNotFoundError(f"Cypher file not found for source={source}: {cypher_file}")
-            cypher_query = cypher_file.read_text(encoding="utf-8").strip()
-
-            parts.append(f"[Query natural language] {doc}\n")
-            parts.append(f"[Query Cypher] {cypher_query}\n")
+            example: Dict[str, Any] = {
+                "id": source,
+                "question": doc,
+                "cypher": cypher_file.read_text(encoding="utf-8").strip(),
+                "distance": dist,
+            }
 
             if with_output:
                 output_file = self._output_file(source)
@@ -278,15 +275,41 @@ class RAGDataset:
                     raise FileNotFoundError(
                         f"Neo4j output file not found for source={source}: {output_file}"
                     )
-                parts.append(f"[Output Neo4j] {output_file.read_text(encoding='utf-8').strip()}\n")
+                example["output"] = output_file.read_text(encoding="utf-8").strip()
 
-            parts.append("\n")
+            examples.append(example)
 
-        return {
-            "examples_text": "".join(parts),
-            "example_ids": example_ids,
-            "example_distances": example_distances,
-        }
+        return build_retrieved(examples)
+
+
+def format_examples_text(examples: List[Dict[str, Any]]) -> str:
+    """Render structured examples (see `RAGDataset.retrieve_examples`'s `examples`) into the
+    `examples_text` block interpolated into a prompt's `{examples}` placeholder.
+
+    Each example is a `[Query natural language]`/`[Query Cypher]` pair, plus `[Output Neo4j]`
+    if the example carries an `"output"` (the "+O" techniques), separated by a blank line.
+    """
+    parts: List[str] = []
+    for example in examples:
+        parts.append(f"[Query natural language] {example['question']}\n")
+        parts.append(f"[Query Cypher] {example['cypher']}\n")
+        if example.get("output") is not None:
+            parts.append(f"[Output Neo4j] {example['output']}\n")
+        parts.append("\n")
+    return "".join(parts)
+
+
+def build_retrieved(examples: List[Dict[str, Any]], **extra: Any) -> Dict[str, Any]:
+    """Build the `retrieved` dict shape `run()` consumes from a list of structured examples:
+    `examples_text` (ready for the prompt), `example_ids`/`example_distances` (traceability),
+    and `examples` itself, plus any `extra` keys (e.g. `rag_judge`'s judgments)."""
+    return {
+        "examples_text": format_examples_text(examples),
+        "example_ids": [e["id"] for e in examples],
+        "example_distances": [e.get("distance") for e in examples],
+        "examples": list(examples),
+        **extra,
+    }
 
 
 def resolve_adaptive_rag_levels(

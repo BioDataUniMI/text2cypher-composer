@@ -33,6 +33,7 @@ from .metrics import (
 )
 from .prompts import get_all_prompt_templates, get_prompt_template
 from .rag import RAGDataset, resolve_adaptive_rag_levels
+from .rag_judge import ExampleJudgment, ExampleJudgments, judge_examples
 from .rescue import build_error_message, needs_rescue
 from .schema import clear_schema_cache, get_schema, get_structured_schema
 from .schemalink_adapter import schemalink_ie_engine
@@ -109,6 +110,9 @@ __all__ = [
     "narrow_top2_relationships",
     "RAGExpansionLevel",
     "resolve_adaptive_rag_levels",
+    "judge_examples",
+    "ExampleJudgment",
+    "ExampleJudgments",
     "SchemaSelection",
     "exact_match_prune",
     "ner_exact_match_prune",

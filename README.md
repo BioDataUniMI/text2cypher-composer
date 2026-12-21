@@ -449,6 +449,46 @@ Only meaningful for a RAG-using `technique` (`"RAG"`, `"RAG+O"`, `"Schema+RAG"`,
 `"Schema+RAG+O"`) — `run()` raises `ValueError` if combined with a technique that doesn't use RAG,
 or with `dry_run=True` (there's nothing generated yet to fail/fall back from).
 
+### `rag_judge` (RAG-using techniques only)
+
+RAG retrieval ranks examples purely by embedding similarity between the input question and each
+example's question. Two questions can look alike yet need very different Cypher, and a
+less similar-looking example may share exactly the query pattern you need. `rag_judge=True` adds an
+**LLM-as-a-judge** step between retrieval and prompt construction: one extra LLM call scores every
+retrieved `(question, Cypher[, output])` pair from 0 to 10 and flags whether it is `useful` for the
+input question, then the examples are **reranked** by that score and the unhelpful ones **dropped**.
+
+```python
+from text2cypher_composer import RAGDataset, run
+
+result = run(
+    input_NL="Which genes are associated with asthma?",
+    model="gpt-4o",
+    database=db,
+    technique="RAG",
+    dataset=RAGDataset.from_root("path/to/dataset", n_results=8),  # retrieve generously...
+    rag_judge=True,                                                 # ...then let the judge prune
+    rag_judge_model="gpt-4o-mini",
+    rag_judge_min_score=5,
+)
+
+for j in result.retrieved_examples["judgments"]:
+    print(j["original_rank"], j["id"], j["relevance_score"], j["kept"], j["reasoning"])
+```
+
+Options (all rejected with `ValueError` if `rag_judge` is False):
+
+- `rag_judge_model`: the judge model (defaults to `model`).
+- `rag_judge_rerank` (default `True`): order kept examples by score; if `False`, keep similarity order.
+- `rag_judge_filter` (default `True`): drop examples judged not useful.
+- `rag_judge_min_score`: also drop examples scored below this threshold (0–10).
+- `rag_judge_min_keep` (default `0`): never keep fewer than this many examples.
+- `rag_judge_criteria`: free-text extra guidance for the judge.
+
+Works with `adaptive_rag` (each rung tried is judged) and with `dry_run` (the judge still runs, so
+you can inspect the judged prompt). The underlying function, `judge_examples`, is exported for use
+outside `run()`.
+
 ### `cache_schema` (schema techniques only)
 
 Extracting a graph's schema from Neo4j isn't free: the base extraction alone is 3+ APOC-backed

@@ -105,6 +105,14 @@ def show(result: Text2CypherResult, show_prompt: bool = False) -> None:
         print(f"\nRAG expansion rung used: {result.adaptive_rag_level}  (of {result.adaptive_rag_attempts} tried)")
         print(f"Adaptive RAG prompt tokens: {result.adaptive_rag_prompt_tokens}")  # one per rung tried
 
+    judgments = (result.retrieved_examples or {}).get("judgments")
+    if judgments:
+        kept = sum(1 for j in judgments if j["kept"])
+        print(f"\nRAG judge: kept {kept} of {len(judgments)} retrieved examples")
+        for j in sorted(judgments, key=lambda j: j["original_rank"]):
+            mark = "kept" if j["kept"] else "dropped"
+            print(f"  [{j['original_rank']}] {j['id']}  score={j['relevance_score']}  {mark}  {j['reasoning']}")
+
     if result.self_verification_passed is not None:
         print(f"\nSelf-verification: {'passed' if result.self_verification_passed else 'failed'}")
         print(f"Reasoning: {result.self_verification_reasoning}")
