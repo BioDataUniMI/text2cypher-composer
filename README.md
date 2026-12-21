@@ -484,6 +484,9 @@ Options (all rejected with `ValueError` if `rag_judge` is False):
 - `rag_judge_min_score`: also drop examples scored below this threshold (0–10).
 - `rag_judge_min_keep` (default `0`): never keep fewer than this many examples.
 - `rag_judge_criteria`: free-text extra guidance for the judge.
+- `rag_judge_method` (default `"json_schema"`): `"text"` lets the judge answer freely and end with a
+  JSON object that is validated afterwards. Use it for models that judge worse under schema-constrained
+  decoding: with gpt-oss on Ollama, constrained scores collapse to 0 even when the reasoning is right.
 
 Works with `adaptive_rag` (each rung tried is judged) and with `dry_run` (the judge still runs, so
 you can inspect the judged prompt). The underlying function, `judge_examples`, is exported for use

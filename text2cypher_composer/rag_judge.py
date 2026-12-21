@@ -18,10 +18,13 @@ single extra call per retrieval.
 """
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Dict, List, Optional
 
+from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from .rag import build_retrieved
 
@@ -48,6 +51,9 @@ class ExampleJudgment(BaseModel):
     """A model's judgment of one retrieved RAG example."""
 
     index: int = Field(description="The candidate example's index, as shown in [Example <index>].")
+    reasoning: str = Field(
+        description="A short explanation, written before the score: what the example shares with the new question, and what it doesn't."
+    )
     relevance_score: int = Field(
         description=(
             "How relevant and helpful this example is for writing the new question's Cypher "
@@ -59,13 +65,45 @@ class ExampleJudgment(BaseModel):
     useful: bool = Field(
         description="Whether including this example as a demonstration would help rather than distract."
     )
-    reasoning: str = Field(description="A short explanation for the judgment.")
 
 
 class ExampleJudgments(BaseModel):
     """A model's judgments of a set of retrieved RAG examples, one per example."""
 
     judgments: List[ExampleJudgment]
+
+
+JUDGE_METHODS = ("json_schema", "text")
+
+_TEXT_FORMAT_INSTRUCTIONS = """
+Think it through first if you need to. Then end your answer with a single JSON object, and
+nothing after it, in exactly this shape (one entry per candidate example):
+{{"judgments": [{{"index": 0, "reasoning": "...", "relevance_score": 0, "useful": false}}]}}
+`relevance_score` is an integer from 0 (useless or misleading) to 10 (shows almost exactly the
+query needed); `useful` is whether including the example would help rather than distract."""
+
+
+def _parse_text_judgments(text: str) -> ExampleJudgments:
+    """Pull the last JSON object out of a free-text answer and validate it as `ExampleJudgments`.
+
+    Tolerates reasoning before the JSON and Markdown code fences around it. Raises `ValueError`
+    if no valid object is found.
+    """
+    decoder = json.JSONDecoder()
+    candidates = []
+    for match in re.finditer(r"\{", text):
+        try:
+            obj, _ = decoder.raw_decode(text, match.start())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and "judgments" in obj:
+            candidates.append(obj)
+    for obj in reversed(candidates):
+        try:
+            return ExampleJudgments.model_validate(obj)
+        except ValidationError:
+            continue
+    raise ValueError(f"Could not find a valid judgments JSON object in the judge's answer: {text[:500]!r}")
 
 
 def _format_candidates(examples: List[Dict[str, Any]]) -> str:
@@ -89,6 +127,7 @@ def judge_examples(
     min_score: Optional[int] = None,
     min_keep: int = 0,
     criteria: Optional[str] = None,
+    method: str = "json_schema",
 ) -> Dict[str, Any]:
     """Judge, rerank, and/or filter the examples in `retrieved` with `llm` as the judge.
 
@@ -106,6 +145,11 @@ def judge_examples(
             the best-scored dropped ones are put back. 0 (default) allows an empty example
             block when nothing retrieved is judged helpful.
         criteria: optional free-text extra guidance for the judge.
+        method: how the judge's answer is obtained. "json_schema" (default): output constrained
+            by the provider via `.with_structured_output(..., method="json_schema")`. "text": the
+            model answers freely and ends with a JSON object, which is extracted and validated
+            afterwards. Use "text" for models whose judgments degrade under schema-constrained
+            decoding (e.g. gpt-oss on Ollama); "text" only requires `.invoke()`.
 
     Returns:
         A new `retrieved` dict (same shape as `retrieve_examples`'s: `examples_text`,
@@ -119,6 +163,8 @@ def judge_examples(
         raise ValueError("`min_score` must be between 0 and 10.")
     if min_keep < 0:
         raise ValueError("`min_keep` must be >= 0.")
+    if method not in JUDGE_METHODS:
+        raise ValueError(f"`method` must be one of {JUDGE_METHODS}, got {method!r}.")
     if "examples" not in retrieved:
         raise ValueError(
             "`retrieved` has no structured `examples` to judge — pass what "
@@ -131,11 +177,16 @@ def judge_examples(
         return build_retrieved([], judgments=[], original_example_ids=[])
 
     criteria_block = f"\nAdditional guidance: {criteria}\n" if criteria else ""
-    prompt = ChatPromptTemplate.from_messages([("system", _JUDGE_SYSTEM), ("human", _JUDGE_TEMPLATE)])
-    chain = prompt | llm.with_structured_output(ExampleJudgments, method="json_schema")
-    response: ExampleJudgments = chain.invoke(
-        {"question": question, "criteria_block": criteria_block, "candidates": _format_candidates(examples)}
-    )
+    inputs = {"question": question, "criteria_block": criteria_block, "candidates": _format_candidates(examples)}
+    if method == "json_schema":
+        prompt = ChatPromptTemplate.from_messages([("system", _JUDGE_SYSTEM), ("human", _JUDGE_TEMPLATE)])
+        chain = prompt | llm.with_structured_output(ExampleJudgments, method="json_schema")
+        response: ExampleJudgments = chain.invoke(inputs)
+    else:
+        prompt = ChatPromptTemplate.from_messages(
+            [("system", _JUDGE_SYSTEM), ("human", _JUDGE_TEMPLATE + _TEXT_FORMAT_INSTRUCTIONS)]
+        )
+        response = _parse_text_judgments((prompt | llm | StrOutputParser()).invoke(inputs))
 
     by_index: Dict[int, ExampleJudgment] = {}
     for judgment in response.judgments:

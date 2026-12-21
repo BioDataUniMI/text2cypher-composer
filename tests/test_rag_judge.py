@@ -167,3 +167,64 @@ def test_run_adaptive_rag_judges_each_rung_tried():
 def test_run_rejects_invalid_rag_judge_combinations(kwargs):
     with pytest.raises(ValueError):
         run(input_NL="q", model=RunnableLambda(lambda _: ""), database={}, **kwargs)
+
+
+def test_judgment_schema_puts_reasoning_before_the_score():
+    fields = list(ExampleJudgment.model_fields)
+    assert fields.index("reasoning") < fields.index("relevance_score") < fields.index("useful")
+
+
+def _text_llm(answer, captured=None):
+    def _respond(prompt_value):
+        if captured is not None:
+            captured["text"] = prompt_value.to_string()
+        return answer
+    return RunnableLambda(_respond)
+
+
+def test_judge_text_method_parses_json_after_free_reasoning():
+    answer = (
+        "Example 0 is off topic. Example 2 is the closest.\n"
+        "```json\n"
+        '{"judgments": [{"index": 0, "reasoning": "a", "relevance_score": 1, "useful": false},'
+        ' {"index": 1, "reasoning": "b", "relevance_score": 6, "useful": true},'
+        ' {"index": 2, "reasoning": "c", "relevance_score": 9, "useful": true}]}\n'
+        "```"
+    )
+    captured = {}
+    out = judge_examples(_text_llm(answer, captured), "q", build_retrieved(_examples()), method="text")
+    assert out["example_ids"] == ["1hop/question_2.txt", "1hop/question_1.txt"]
+    assert '"judgments"' in captured["text"]
+
+
+def test_judge_text_method_takes_the_last_valid_object():
+    answer = (
+        'Draft: {"judgments": [{"index": 0, "reasoning": "x", "relevance_score": 99, "useful": true}]}\n'
+        'Final: {"judgments": [{"index": 0, "reasoning": "y", "relevance_score": 7, "useful": true}]}'
+    )
+    out = judge_examples(_text_llm(answer), "q", build_retrieved(_examples(1)), method="text")
+    assert out["judgments"][0]["relevance_score"] == 7
+
+
+def test_judge_text_method_raises_without_valid_json():
+    with pytest.raises(ValueError):
+        judge_examples(_text_llm("no json here"), "q", build_retrieved(_examples()), method="text")
+    with pytest.raises(ValueError):
+        judge_examples(_text_llm("x"), "q", build_retrieved(_examples()), method="xml")
+
+
+def test_run_passes_rag_judge_method_and_rejects_it_without_rag_judge():
+    answer = '{"judgments": [{"index": 1, "reasoning": "b", "relevance_score": 8, "useful": true}]}'
+    dataset = MagicMock()
+    dataset.retrieve_examples.return_value = build_retrieved(_examples())
+    with patch("text2cypher_composer.core.resolve_database", return_value=MagicMock()), \
+         patch("text2cypher_composer.core._resolve_dataset", return_value=dataset), \
+         patch("text2cypher_composer.core.resolve_pruning_model", return_value=_text_llm(answer)):
+        result = run(
+            input_NL="q", model=RunnableLambda(lambda _: ""), database={}, technique="RAG",
+            dataset="root", rag_judge=True, rag_judge_method="text", dry_run=True,
+        )
+    assert result.retrieved_examples["example_ids"] == ["1hop/question_1.txt"]
+    with pytest.raises(ValueError):
+        run(input_NL="q", model=RunnableLambda(lambda _: ""), database={}, technique="RAG",
+            dataset="root", rag_judge_method="text")

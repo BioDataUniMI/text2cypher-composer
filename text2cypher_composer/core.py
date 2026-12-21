@@ -387,6 +387,7 @@ def run(
     rag_judge_min_score: Optional[int] = None,
     rag_judge_min_keep: int = 0,
     rag_judge_criteria: Optional[str] = None,
+    rag_judge_method: str = "json_schema",
     dry_run: bool = False,
 ) -> Text2CypherResult:
     """Translate a natural-language question into Cypher and run it.
@@ -572,6 +573,10 @@ def run(
         rag_judge_min_keep: never keep fewer than this many examples
             (default 0).
         rag_judge_criteria: free-text extra guidance for the judge.
+        rag_judge_method: "json_schema" (default, provider-constrained
+            structured output) or "text" (free answer ending in JSON,
+            validated afterwards; use it for models such as gpt-oss on
+            Ollama, whose constrained scores degrade).
             All `rag_judge_*` options are rejected with `ValueError` if
             `rag_judge` is False.
         dry_run: if True, build and return the fully-instantiated `prompt`
@@ -710,6 +715,7 @@ def run(
         or not rag_judge_rerank
         or not rag_judge_filter
         or rag_judge_min_keep != 0
+        or rag_judge_method != "json_schema"
     ):
         raise ValueError("`rag_judge_*` options were provided but `rag_judge` is False.")
     if rag_judge and not (rag_judge_rerank or rag_judge_filter or rag_judge_min_score is not None):
@@ -739,6 +745,7 @@ def run(
                 min_score=rag_judge_min_score,
                 min_keep=rag_judge_min_keep,
                 criteria=rag_judge_criteria,
+                method=rag_judge_method,
             )
 
     schema_text = None
