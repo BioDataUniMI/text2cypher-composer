@@ -44,7 +44,15 @@ _JUDGE_TEMPLATE = """New question: {question}
 Candidate examples:
 
 {candidates}
-Judge every candidate example above, using its index."""
+Judge every candidate example above, using its index.{selection_note}"""
+
+# Added to the prompt when no example can be dropped, so the judge only decides the order.
+_RERANK_ONLY_NOTE = """
+
+No example will be discarded: all of them will be shown to the model, ordered by your
+`relevance_score`, highest first. So your task here is only to order them, not to select them.
+Compare the examples with each other and use different scores whenever one is more helpful than
+another."""
 
 
 class ExampleJudgment(BaseModel):
@@ -123,7 +131,7 @@ def judge_examples(
     question: str,
     retrieved: Dict[str, Any],
     rerank: bool = True,
-    filter_unhelpful: bool = True,
+    filter_unhelpful: Optional[bool] = None,
     min_score: Optional[int] = None,
     min_keep: int = 0,
     criteria: Optional[str] = None,
@@ -140,7 +148,9 @@ def judge_examples(
             (the structured examples, in similarity order).
         rerank: if True, order the kept examples by the judge's `relevance_score`, highest
             first (ties keep their original similarity order). If False, keep similarity order.
-        filter_unhelpful: if True, drop examples the judge marked `useful=False`.
+        filter_unhelpful: if True, drop examples the judge marked `useful=False`; if False, don't.
+            Default (`None`): True, unless `max_keep` is given: then the best `max_keep` examples
+            are kept whatever their `useful` flag, so their number is exactly the one asked for.
         min_score: if given, also drop examples whose `relevance_score` is below it (0..10).
         min_keep: never keep fewer than this many examples: if filtering would leave fewer,
             the best-scored dropped ones are put back. 0 (default) allows an empty example
@@ -151,10 +161,12 @@ def judge_examples(
             model answers freely and ends with a JSON object, which is extracted and validated
             afterwards. Use "text" for models whose judgments degrade under schema-constrained
             decoding (e.g. gpt-oss on Ollama); "text" only requires `.invoke()`.
-        max_keep: keep at most this many examples: the best by `relevance_score` (ties keep
-            similarity order). Applied after filtering and `min_keep`; with `rerank=False` the
-            survivors stay in similarity order. Use it to over-retrieve (a larger
-            `n_results`) and let the judge pick the best k.
+        max_keep: how many examples to keep: the best by `relevance_score` (ties keep similarity
+            order). With an explicit `filter_unhelpful=True` or a `min_score` fewer may be left.
+            With `rerank=False` the survivors stay in similarity order.
+
+    When nothing can be dropped (no filter, no `min_score`, and `max_keep` not below the number of
+    retrieved examples) the judge only reorders, and its prompt says so.
 
     Returns:
         A new `retrieved` dict (same shape as `retrieve_examples`'s: `examples_text`,
@@ -185,8 +197,22 @@ def judge_examples(
     if not examples:
         return build_retrieved([], judgments=[], original_example_ids=[])
 
+    if filter_unhelpful is None:
+        filter_unhelpful = max_keep is None
+    rerank_only = (
+        rerank
+        and not filter_unhelpful
+        and min_score is None
+        and (max_keep is None or max_keep >= len(examples))
+    )
+
     criteria_block = f"\nAdditional guidance: {criteria}\n" if criteria else ""
-    inputs = {"question": question, "criteria_block": criteria_block, "candidates": _format_candidates(examples)}
+    inputs = {
+        "question": question,
+        "criteria_block": criteria_block,
+        "candidates": _format_candidates(examples),
+        "selection_note": _RERANK_ONLY_NOTE if rerank_only else "",
+    }
     if method == "json_schema":
         prompt = ChatPromptTemplate.from_messages([("system", _JUDGE_SYSTEM), ("human", _JUDGE_TEMPLATE)])
         chain = prompt | llm.with_structured_output(ExampleJudgments, method="json_schema")

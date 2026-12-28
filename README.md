@@ -466,26 +466,36 @@ result = run(
     model="gpt-4o",
     database=db,
     technique="RAG",
-    dataset=RAGDataset.from_root("path/to/dataset", n_results=8),  # retrieve generously...
-    rag_judge=True,                                                 # ...then let the judge prune
+    dataset=RAGDataset.from_root("path/to/dataset"),
+    rag_judge=True,
     rag_judge_model="gpt-4o-mini",
-    rag_judge_min_score=5,
+    rag_judge_n_retrieve=10,  # retrieve 10 examples from the vector store...
+    rag_judge_max_keep=3,     # ...and keep the judge's best 3 in the prompt
 )
 
 for j in result.retrieved_examples["judgments"]:
     print(j["original_rank"], j["id"], j["relevance_score"], j["kept"], j["reasoning"])
 ```
 
+The two numbers to choose are how many examples to retrieve and how many to keep:
+
+| Case | What happens |
+|---|---|
+| `rag_judge_n_retrieve` > `rag_judge_max_keep` | the judge reorders the examples and the best `rag_judge_max_keep` go in the prompt |
+| `rag_judge_n_retrieve` = `rag_judge_max_keep` | the judge only reorders them, nothing is dropped (its prompt says so) |
+| `rag_judge_n_retrieve` < `rag_judge_max_keep` | `ValueError`, raised before the pipeline starts |
+
 Options (all rejected with `ValueError` if `rag_judge` is False):
 
 - `rag_judge_model`: the judge model (defaults to `model`).
 - `rag_judge_rerank` (default `True`): order kept examples by score; if `False`, keep similarity order.
-- `rag_judge_filter` (default `True`): drop examples judged not useful.
+- `rag_judge_filter`: drop examples judged not useful. Default: `True`, unless `rag_judge_max_keep` is
+  given, so that exactly that many examples are kept. Set it to `True` to also drop unhelpful ones.
 - `rag_judge_min_score`: also drop examples scored below this threshold (0–10).
 - `rag_judge_min_keep` (default `0`): never keep fewer than this many examples.
-- `rag_judge_max_keep`: keep at most this many examples, the best scored. Combine it with a larger
-  `n_results` to over-retrieve and let the judge pick the best k (e.g. `n_results=10`,
-  `rag_judge_filter=False`, `rag_judge_max_keep=3`: always exactly 3 examples).
+- `rag_judge_n_retrieve`: how many examples to retrieve (default: the dataset's `n_results`). Not
+  available with `adaptive_rag`, which sizes its own rungs.
+- `rag_judge_max_keep`: how many examples to keep, the best scored (default: no cap).
 - `rag_judge_criteria`: free-text extra guidance for the judge.
 - `rag_judge_method` (default `"json_schema"`): `"text"` lets the judge answer freely and end with a
   JSON object that is validated afterwards. Use it for models that judge worse under schema-constrained

@@ -383,9 +383,10 @@ def run(
     rag_judge: bool = False,
     rag_judge_model: Optional[ModelLike] = None,
     rag_judge_rerank: bool = True,
-    rag_judge_filter: bool = True,
+    rag_judge_filter: Optional[bool] = None,
     rag_judge_min_score: Optional[int] = None,
     rag_judge_min_keep: int = 0,
+    rag_judge_n_retrieve: Optional[int] = None,
     rag_judge_max_keep: Optional[int] = None,
     rag_judge_criteria: Optional[str] = None,
     rag_judge_method: str = "json_schema",
@@ -569,13 +570,22 @@ def run(
             defaults to `model`.
         rag_judge_rerank: reorder kept examples by the judge's score
             (default True); if False, keep similarity order.
-        rag_judge_filter: drop examples judged not useful (default True).
+        rag_judge_filter: drop examples judged not useful. Default: True,
+            unless `rag_judge_max_keep` is given (then exactly that many
+            examples are kept, whatever their `useful` flag).
         rag_judge_min_score: also drop examples scored below this (0-10).
         rag_judge_min_keep: never keep fewer than this many examples
             (default 0).
-        rag_judge_max_keep: keep at most this many examples, the best
-            scored (e.g. retrieve 10 with `n_results=10` and keep the best
-            3). Default: no cap.
+        rag_judge_n_retrieve: how many examples to retrieve from the vector
+            store for the judge (the oversampled set). Default: the
+            dataset's `n_results`. Incompatible with `adaptive_rag`, which
+            sizes its own rungs from `n_results`.
+        rag_judge_max_keep: how many of them to keep in the prompt, the
+            best scored (e.g. `rag_judge_n_retrieve=10`,
+            `rag_judge_max_keep=3`). Default: no cap. If it is larger than
+            the number retrieved, `run()` raises `ValueError` before doing
+            anything else; if it is equal, the judge only reorders the
+            examples and its prompt says so.
         rag_judge_criteria: free-text extra guidance for the judge.
         rag_judge_method: "json_schema" (default, provider-constrained
             structured output) or "text" (free answer ending in JSON,
@@ -717,19 +727,38 @@ def run(
         or rag_judge_min_score is not None
         or rag_judge_criteria is not None
         or not rag_judge_rerank
-        or not rag_judge_filter
+        or rag_judge_filter is not None
         or rag_judge_min_keep != 0
         or rag_judge_method != "json_schema"
+        or rag_judge_n_retrieve is not None
         or rag_judge_max_keep is not None
     ):
         raise ValueError("`rag_judge_*` options were provided but `rag_judge` is False.")
-    if rag_judge and not (
-        rag_judge_rerank or rag_judge_filter or rag_judge_min_score is not None or rag_judge_max_keep is not None
-    ):
-        raise ValueError(
-            "`rag_judge=True` with `rag_judge_rerank=False`, `rag_judge_filter=False` and no "
-            "`rag_judge_min_score` would change nothing: enable reranking or filtering."
-        )
+    rag_dataset = _resolve_dataset(dataset) if uses_rag else None
+    if rag_judge:
+        if rag_judge_n_retrieve is not None and adaptive_rag:
+            raise ValueError(
+                "`rag_judge_n_retrieve` and `adaptive_rag` are incompatible: adaptive_rag sizes each "
+                "rung from the dataset's `n_results`."
+            )
+        if rag_judge_n_retrieve is not None and rag_judge_n_retrieve < 1:
+            raise ValueError("`rag_judge_n_retrieve` must be >= 1.")
+        if rag_judge_max_keep is not None and rag_judge_max_keep < 1:
+            raise ValueError("`rag_judge_max_keep` must be >= 1.")
+        n_retrieve = rag_judge_n_retrieve if rag_judge_n_retrieve is not None else rag_dataset.n_results
+        if rag_judge_max_keep is not None and n_retrieve < rag_judge_max_keep:
+            raise ValueError(
+                f"Cannot keep {rag_judge_max_keep} examples in the prompt (`rag_judge_max_keep`) out of "
+                f"{n_retrieve} retrieved (`rag_judge_n_retrieve`, or the dataset's `n_results`): "
+                "retrieve at least as many examples as you want to keep."
+            )
+        filters = rag_judge_filter if rag_judge_filter is not None else rag_judge_max_keep is None
+        selects = rag_judge_max_keep is not None and (adaptive_rag or rag_judge_max_keep < n_retrieve)
+        if not (rag_judge_rerank or filters or rag_judge_min_score is not None or selects):
+            raise ValueError(
+                "`rag_judge=True` would change nothing with these options: it neither reorders the "
+                "examples (`rag_judge_rerank=False`) nor drops any of them."
+            )
     cascade_strategy = CascadeStrategy(cascade_strategy)
 
     graph = resolve_database(database)
@@ -794,13 +823,14 @@ def run(
     if uses_schema and not cascade_mode:
         format_kwargs["enhanced_schema"] = schema_text
     if uses_rag:
-        rag_dataset = _resolve_dataset(dataset)
         with_output = technique in OUTPUT_AUGMENTED_TECHNIQUES
         if adaptive_rag:
             rag_levels = resolve_adaptive_rag_levels(rag_dataset, input_NL, with_output)
             retrieved = rag_levels[0][1]
         else:
-            retrieved = rag_dataset.retrieve_examples(input_NL, with_output=with_output)
+            retrieved = rag_dataset.retrieve_examples(
+                input_NL, with_output=with_output, n_results=rag_judge_n_retrieve
+            )
             if judge is not None:
                 retrieved = judge(retrieved)
             format_kwargs["examples"] = retrieved["examples_text"]

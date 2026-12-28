@@ -242,3 +242,99 @@ def test_judge_max_keep_keeps_the_best_scored():
         judge_examples(llm, "q", build_retrieved(_examples(4)), max_keep=0)
     with pytest.raises(ValueError):
         judge_examples(llm, "q", build_retrieved(_examples(4)), min_keep=3, max_keep=2)
+
+
+_ALL_USELESS = ExampleJudgments(judgments=[_j(0, 3, False), _j(1, 1, False), _j(2, 2, False)])
+
+
+def _capturing_llm(captured, response=_ALL_USELESS):
+    def _respond(prompt_value):
+        captured["text"] = prompt_value.to_string()
+        return response
+    return _fake_llm(_respond)
+
+
+def test_max_keep_keeps_exactly_that_many_unless_filtering_is_explicit():
+    out = judge_examples(_fake_llm(_ALL_USELESS), "q", build_retrieved(_examples()), max_keep=2)
+    assert out["example_ids"] == ["1hop/question_0.txt", "1hop/question_2.txt"]
+    out = judge_examples(
+        _fake_llm(_ALL_USELESS), "q", build_retrieved(_examples()), max_keep=2, filter_unhelpful=True
+    )
+    assert out["example_ids"] == []
+
+
+@pytest.mark.parametrize(
+    "options, rerank_only",
+    [
+        ({"max_keep": 3}, True),
+        ({"filter_unhelpful": False}, True),
+        ({"max_keep": 2}, False),
+        ({"max_keep": 3, "filter_unhelpful": True}, False),
+        ({"max_keep": 3, "min_score": 5}, False),
+        ({}, False),
+    ],
+)
+def test_prompt_says_rerank_only_exactly_when_nothing_can_be_dropped(options, rerank_only):
+    captured = {}
+    out = judge_examples(_capturing_llm(captured), "q", build_retrieved(_examples()), **options)
+    assert ("No example will be discarded" in captured["text"]) is rerank_only
+    if rerank_only:
+        assert out["example_ids"] == [f"1hop/question_{i}.txt" for i in (0, 2, 1)]
+
+
+def _run_judged(dataset, judge_model=None, **options):
+    with patch("text2cypher_composer.core.resolve_database", return_value=MagicMock()) as database, \
+         patch("text2cypher_composer.core._resolve_dataset", return_value=dataset), \
+         patch("text2cypher_composer.core.resolve_pruning_model", return_value=judge_model):
+        try:
+            return run(input_NL="q", model=RunnableLambda(lambda _: ""), database={}, technique="RAG",
+                       dataset="root", rag_judge=True, dry_run=True, **options)
+        except ValueError:
+            database.assert_not_called()
+            dataset.retrieve_examples.assert_not_called()
+            raise
+
+
+def _dataset(n_results=3):
+    dataset = MagicMock(n_results=n_results)
+    dataset.retrieve_examples.side_effect = lambda q, with_output, n_results=None: build_retrieved(
+        _examples(n_results or dataset.n_results)
+    )
+    return dataset
+
+
+def test_run_retrieves_n_retrieve_and_keeps_max_keep():
+    dataset = _dataset(n_results=1)
+    result = _run_judged(dataset, _fake_llm(_ALL_USELESS), rag_judge_n_retrieve=3, rag_judge_max_keep=2)
+    dataset.retrieve_examples.assert_called_once_with("q", with_output=False, n_results=3)
+    assert result.retrieved_examples["example_ids"] == ["1hop/question_0.txt", "1hop/question_2.txt"]
+
+
+def test_run_only_reorders_when_n_retrieve_equals_max_keep():
+    captured = {}
+    result = _run_judged(_dataset(), _capturing_llm(captured), rag_judge_n_retrieve=3, rag_judge_max_keep=3)
+    assert result.retrieved_examples["example_ids"] == [f"1hop/question_{i}.txt" for i in (0, 2, 1)]
+    assert "No example will be discarded" in captured["text"]
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"rag_judge_n_retrieve": 3, "rag_judge_max_keep": 5}, "Cannot keep 5 examples"),
+        ({"rag_judge_max_keep": 4}, "Cannot keep 4 examples"),  # against the dataset's n_results=3
+        ({"rag_judge_n_retrieve": 0}, "must be >= 1"),
+        ({"rag_judge_max_keep": 0}, "must be >= 1"),
+        ({"rag_judge_n_retrieve": 3, "rag_judge_max_keep": 3, "rag_judge_rerank": False}, "change nothing"),
+    ],
+)
+def test_run_rejects_bad_counts_before_touching_anything(options, message):
+    with pytest.raises(ValueError, match=message):
+        _run_judged(_dataset(), **options)
+
+
+def test_run_rejects_n_retrieve_with_adaptive_rag_or_without_rag_judge():
+    common = dict(input_NL="q", model=RunnableLambda(lambda _: ""), database={}, technique="RAG", dataset="root")
+    with pytest.raises(ValueError, match="adaptive_rag"):
+        run(**common, rag_judge=True, adaptive_rag=True, rag_judge_n_retrieve=5)
+    with pytest.raises(ValueError, match="`rag_judge` is False"):
+        run(**common, rag_judge_n_retrieve=5)
