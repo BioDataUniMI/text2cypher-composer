@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { compare } from "./api";
+import { CompareBenchmarks, type BenchmarkEntry } from "./Benchmark";
 import { Chart } from "./Chart";
 import { buildChart, flatten } from "./chartData";
 import { diff, type Piece } from "./diff";
@@ -34,7 +35,13 @@ const Query = ({ pieces }: { pieces: Piece[] }) => (
   <pre>{pieces.map((p, i) => (p.changed ? <mark key={i}>{p.text}</mark> : p.text))}</pre>
 );
 
-export function Compare({ entries }: { entries: Entry[] }) {
+export function Compare({ entries, benchmarks }: { entries: Entry[]; benchmarks: BenchmarkEntry[] }) {
+  if (benchmarks.length >= 2) return <CompareBenchmarks entries={benchmarks} />;
+  if (benchmarks.length && entries.length) return <p className="note">A benchmark can only be compared with another benchmark.</p>;
+  return <CompareAnswers entries={entries} />;
+}
+
+function CompareAnswers({ entries }: { entries: Entry[] }) {
   const [chosen, setChosen] = useState<[string, string]>(["", ""]);
   const usable = entries.filter((e) => !e.result.dry_run);
   if (usable.length < 2) {

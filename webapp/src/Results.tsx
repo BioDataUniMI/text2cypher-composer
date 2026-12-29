@@ -1,8 +1,10 @@
 import { ArrowDown, ArrowUp, Check, Copy, Download } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { Chart } from "./Chart";
+import { Metrics, Progress } from "./Benchmark";
 import { buildChart, columnNames, flatten } from "./chartData";
-import type { Message, Params, Result, Row, Run } from "./types";
+import { metricRows } from "./metrics";
+import type { BenchmarkRun, Message, Params, Result, Row, Run } from "./types";
 
 export function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
@@ -14,13 +16,13 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
   return <button className="small" onClick={copy}>{copied ? <Check aria-hidden /> : <Copy aria-hidden />}{copied ? "Copied" : label}</button>;
 }
 
-export function download(name: string, text: string, type: string) {
-  const url = URL.createObjectURL(new Blob([text], { type }));
+export function download(name: string, content: string | Blob, type: string) {
+  const url = URL.createObjectURL(content instanceof Blob ? content : new Blob([content], { type }));
   const link = document.createElement("a");
   link.href = url;
   link.download = name;
   link.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 const Code = ({ text }: { text: string }) => (
@@ -44,6 +46,11 @@ export function csvCell(value: unknown): string {
   return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
 
+export function toCsv(rows: Row[]): string {
+  const columns = columnNames(rows);
+  return [columns, ...rows.map((r) => columns.map((c) => r[c]))].map((r) => r.map(csvCell).join(",")).join("\r\n");
+}
+
 const PAGE = 200;
 
 export function DataTable({ rows, total }: { rows: Row[]; total: number }) {
@@ -64,12 +71,11 @@ export function DataTable({ rows, total }: { rows: Row[]; total: number }) {
 
   const toggle = (column: string) =>
     setSort((s) => (s?.column !== column ? { column, down: false } : s.down ? null : { column, down: true }));
-  const csv = () => [columns, ...sorted.map((r) => columns.map((c) => r[c]))].map((r) => r.map(csvCell).join(",")).join("\r\n");
   return (
     <>
       <div className="toolbar">
         <span className="note">{total > rows.length ? `First ${rows.length} of ${total} rows` : `${total} ${total === 1 ? "row" : "rows"}`}</span>
-        <button className="small" onClick={() => download("result.csv", csv(), "text/csv")}><Download aria-hidden />CSV</button>
+        <button className="small" onClick={() => download("result.csv", toCsv(sorted), "text/csv")}><Download aria-hidden />CSV</button>
       </div>
       <div className="table-scroll">
         <table>
@@ -180,7 +186,13 @@ function WidgetResult({ type, params, run, result }: { type: string; params: Par
     case "table_view":
       return result.result ? <DataTable rows={result.result} total={result.row_count ?? 0} /> : <p className="error">{result.execution_error}</p>;
     case "chart_view":
-      return result.result ? <ChartResult params={params} result={result} rows={result.result} /> : <p className="error">{result.execution_error}</p>;
+      return result.result ? <ChartResult params={params} total={result.row_count ?? 0} rows={result.result} /> : <p className="error">{result.execution_error}</p>;
+    case "save_data":
+    case "save_chart":
+    case "save_run":
+      return null;
+    case "metrics_view":
+      return <p className="note">Metrics need a ground truth: connect a Benchmark in place of Question.</p>;
     case "validation_view":
       return <Validation result={result} />;
     default:
@@ -188,7 +200,7 @@ function WidgetResult({ type, params, run, result }: { type: string; params: Par
   }
 }
 
-function ChartResult({ params, result, rows }: { params: Params; result: Result; rows: Row[] }) {
+function ChartResult({ params, total, rows }: { params: Params; total: number; rows: Row[] }) {
   const chart = useMemo(
     () => buildChart(flatten(rows), String(params.chart_type ?? "auto"), String(params.x ?? ""), String(params.y ?? "")),
     [rows, params],
@@ -196,14 +208,38 @@ function ChartResult({ params, result, rows }: { params: Params; result: Result;
   return (
     <>
       <Chart chart={chart} />
-      {(result.row_count ?? 0) > rows.length && <p className="note">Drawn from the first {rows.length} of {result.row_count} rows.</p>}
+      {total > rows.length && <p className="note">Drawn from the first {rows.length} of {total} rows.</p>}
     </>
   );
 }
 
+/** What one widget has to say about a benchmark, also while it runs. */
+function BenchmarkResult({ type, params, run, benchmark: b }: { type: string; params: Params; run: Run; benchmark: BenchmarkRun }): ReactNode {
+  const chartRows = useMemo(() => metricRows(b), [b]);
+  switch (type) {
+    case "metrics_view":
+      return <Metrics benchmark={b} />;
+    case "generate":
+      return <><Facts items={[["Technique", b.summary?.technique], ["Model", b.summary?.model]]} /><Progress benchmark={b} /></>;
+    case "benchmark":
+      return <Progress benchmark={b} />;
+    case "table_view":
+      return b.rows.length > 0 && <DataTable rows={b.rows} total={b.rows.length} />;
+    case "chart_view":
+      return b.rows.length > 0 && <ChartResult params={params} total={0} rows={chartRows} />;
+    case "save_data":
+    case "save_chart":
+    case "save_run":
+      return null;
+    default:
+      return <p className="note">{run.running ? "A benchmark is running." : "This run evaluated a benchmark."} See Benchmark metrics for the results, Table for every question.</p>;
+  }
+}
+
 export function Results({ type, params, run, title, stale }: { type: string; params: Params; run: Run; title: string | null; stale: boolean }) {
   let body: ReactNode;
-  if (run.running) body = <p className="note">Running…</p>;
+  if (run.benchmark) body = <BenchmarkResult type={type} params={params} run={run} benchmark={run.benchmark} />;
+  else if (run.running) body = <p className="note">Running…</p>;
   else if (run.error) body = <p className="error">{run.error}</p>;
   else if (run.result) body = <WidgetResult type={type} params={params} run={run} result={run.result} />;
   if (!body) return null;

@@ -584,6 +584,8 @@ variables).
 - a **DeepSeek** chat model id, e.g. `"deepseek-chat"`, `"deepseek-reasoner"` — a `"deepseek"`
   prefix selects this backend. Needs `DEEPSEEK_API_KEY` and the optional `deepseek` extra:
   `pip install "text2cypher-composer[deepseek]"`;
+- a model behind an **OpenAI-compatible endpoint** (Ollama, LM Studio, vLLM, llama.cpp, a gateway):
+  build it with `load_endpoint_model`, see below;
 - or any other LangChain-compatible chat model / `Runnable` — e.g. a `HuggingFacePipeline`
   wrapping a local checkpoint (Llama, Mistral, Qwen, ..., base or fine-tuned via PEFT — see
   "Fine-tuning your own model" below), or a chat model from any other provider you've already
@@ -593,6 +595,21 @@ variables).
 None of these prefixes overlap (`"gpt-"`/`"o1"`/`"ft:..."` vs. `"claude-"` vs. `"gemini-"` vs.
 `"deepseek-"`), so a plain model id string is always resolved unambiguously — see
 `llm_backend_for` if you want the exact rule.
+
+**Endpoints.** `load_endpoint_model` connects to any server that speaks OpenAI's API:
+
+```python
+from text2cypher_composer import load_endpoint_model
+
+model = load_endpoint_model("llama3.1", "http://localhost:11434/v1")            # Ollama
+model = load_endpoint_model("my-model", "https://host/v1", api_key="...", max_tokens=2048)
+
+result = run(input_NL="...", model=model, database={}, technique="Schema")
+```
+
+Your `OPENAI_API_KEY` is never sent to these servers: pass `api_key` if they need one. Any `<think>`
+block is removed from the answer. Structured output (`llm_pruning`, `self_verification`, the default
+`rag_judge` method) works if both the server and the model support it.
 
 **Local models: the prompt format is detected automatically.** `load_local_model` loads a Hugging
 Face model and checks whether its tokenizer has a chat template (needs the `finetune` extra):
@@ -1115,10 +1132,19 @@ argument `run()` takes — same names, same defaults:
 - `rescue_prompt`/`max_retries` (default `False`/`1`), `cache_schema` (default `True`), and
   `self_verification`/`verification_model`/`verification_criteria` (default `False`/`None`/`None`,
   requires `rescue_prompt=True`).
+- `rag_judge` and every `rag_judge_*` option (see `rag_judge` above).
 - `cascade_mode`/`skip_narrow_schema_filter`/`cascade_strategy` (default `False`/`False`/
   `"standard"`) and `adaptive_rag` (default `False`) — the two retry-from-scratch strategies (see
   `cascade_mode` and `adaptive_rag` above); mutually exclusive with each other and with
   `rescue_prompt`, same as `run()` enforces.
+
+**Check the ground truth too.** When a gold query fails or returns no rows, a generated query that also
+fails or returns nothing scores 1.0. The `gold_error` column holds the error of a gold query that
+failed (`None` otherwise), and `gold_data` its rows.
+
+`on_question=` takes a function called with each question's evaluation as soon as it's ready, to show
+progress or keep partial results; `summarize_evaluations(details, technique, model, k)` computes the
+summary of any list of them.
 
 Besides the metric/pass@j columns, `report.to_dataframe()` also carries, per question: any
 columns `gold_df` had beyond `question`/`cypher` (e.g. *bio2C*'s `"ID"`/`"level"`, if you built
@@ -1191,7 +1217,19 @@ environment the app is started in; Neo4j fields left empty fall back to the `NEO
 - **To see just the prompt**, make Prompt the pipeline's only output: Run then stops there
   (`dry_run`), leaving out the retry widgets. `llm_pruning` and RAG judge still call the model.
 - **The model menu** lists what your API keys give access to, fine-tuned models included.
-- **Save and Open** use JSON files. The list at the top holds the examples and the files you opened,
+- **Other models.** Model endpoint connects to an OpenAI-compatible server (Ollama, LM Studio, vLLM,
+  llama.cpp, a gateway). Local model loads a Hugging Face model, with an optional LoRA adapter, on the
+  computer running the app; it needs the `finetune` extra and, for most models, an NVIDIA GPU.
+- **Benchmarks.** Use a Benchmark widget in place of Question to run a pipeline on a whole set of
+  questions with their ground truth, uploaded as JSON, JSONL or CSV with a `question` and a `cypher`
+  column. With several files, each one is a level. Benchmark metrics shows pass@k, coverage, Jaccard,
+  Jaro-Winkler and Levenshtein, overall and by level, computed by
+  [`evaluate_technique`](#bulk-evaluation), and points out ground truths that fail or return nothing.
+  Table lists every question; Compare shows which questions only one pipeline gets right. You can
+  limit the run to a random sample, always the same one, and stop it keeping the results so far.
+- **Saving results.** Save data (CSV, Excel, JSON), Save chart (PNG, SVG) and Save run (a JSON file with
+  the result, the pipeline and its Python code) download files on request or after every run.
+- **Save and Open** at the top store the pipeline itself, as a JSON file. The list at the top holds the examples and the files you opened,
   and shows the one you're working on.
 - **Several pipelines** can share a canvas, to try techniques on the same question. Connect their
   results to a Compare widget to see side by side their rows (which are shared, which aren't, and
@@ -1200,9 +1238,9 @@ environment the app is started in; Neo4j fields left empty fall back to the `NEO
 
 The app only accepts requests from your own computer, and opens Neo4j sessions in read mode, so
 generated queries that try to write are refused. A database user with read-only permissions is
-still the safest choice. Passwords are never written to saved pipelines or exported code.
-
-Bulk evaluation isn't in the app yet: use [`evaluate_technique`](#bulk-evaluation).
+still the safest choice. Passwords are never written to saved pipelines or exported code. Uploaded
+benchmarks are kept in `~/.text2cypher-composer/benchmarks` (`TEXT2CYPHER_COMPOSER_HOME` changes the
+folder).
 
 ## Contributing
 

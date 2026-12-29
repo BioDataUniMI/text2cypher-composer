@@ -1,9 +1,11 @@
 import {
   Background, Controls, ReactFlow, useEdgesState, useNodesState, useReactFlow, type Connection, type Edge,
 } from "@xyflow/react";
-import { FolderOpen, Play, Save } from "lucide-react";
+import { FolderOpen, Play, Save, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from "react";
-import { compile, getCatalog, getModels, run, toGraph } from "./api";
+import {
+  benchmarkProgress, compile, getBenchmarks, getCatalog, getModels, run as askOnce, startBenchmark, stopBenchmark, toGraph,
+} from "./api";
 import {
   addFile, canConnect, deserialize, isModified, loadSource, makeEdge, makeNode, restore, restoreFiles, restoreSource, serialize,
   store, storeFiles, storeSource, TEMPLATE_NAMES, type Source, type Widgets,
@@ -11,7 +13,8 @@ import {
 import { GitHubMark, Logo } from "./brand";
 import { Inspector } from "./Inspector";
 import { download } from "./Results";
-import type { Canvas, Catalog, Models, Pipeline, Run, WidgetNodeType } from "./types";
+import { saveResult } from "./save";
+import type { Canvas, Catalog, Models, Params, Pipeline, Run, WidgetNodeType } from "./types";
 import { CanvasContext, WidgetIcon, WidgetNode, type Status } from "./WidgetNode";
 
 const nodeTypes = { widget: WidgetNode };
@@ -46,6 +49,8 @@ function Editor({ catalog }: { catalog: Catalog }) {
     getModels().then(setModels, (e) => setModels({ groups: [], errors: [message(e)] }));
   }, []);
   const savedContent = useRef("");
+  const activeBenchmark = useRef<string | null>(null);
+  const stopping = useRef(false);
   const [wide, setWide] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const { screenToFlowPosition, fitView } = useReactFlow();
@@ -141,7 +146,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
       setError(message(err));
     }
   };
-  const save = () => {
+  const saveFile = () => {
     const content = serialize({ nodes, edges }, widgets);
     savedContent.current = content;
     download(`${source.name}.json`, content, "application/json");
@@ -150,15 +155,70 @@ function Editor({ catalog }: { catalog: Catalog }) {
 
   const ready = pipelines.filter((p) => !p.issues.length);
   const upToDate = compiled === signature;
-  const runAll = async () => {
-    setBusy(true);
-    for (const p of ready) {
-      const base = { code: p.code, nodeIds: p.node_ids };
-      const finish = (r: Partial<Run>) => setRuns((all) => ({ ...all, [p.generate_id]: { ...base, running: false, ...r } }));
-      setRuns((all) => ({ ...all, [p.generate_id]: { ...base, running: true } }));
-      await run(graph, p.generate_id).then(finish, (e) => finish({ error: message(e) }));
+  const save = (type: string, params: Params, run: Run, pipelineId: string) =>
+    saveResult(type, params, run, captions.get(pipelineId) ?? source.name, serialize({ nodes, edges }, widgets));
+
+  const runBenchmark = async (p: Pipeline, update: (r: Partial<Run>) => void): Promise<Partial<Run>> => {
+    let state = await startBenchmark(graph, p.generate_id);
+    activeBenchmark.current = state.id;
+    let failures = 0;
+    while (state.status === "running") {
+      update({ benchmark: state, running: true });
+      await new Promise((r) => setTimeout(r, 1000));
+      try {
+        const next = await benchmarkProgress(state.id, state.rows.length);
+        state = { ...next, rows: [...state.rows, ...next.rows] };
+        failures = 0;
+      } catch (e) {
+        if (++failures === 5) throw e;
+      }
     }
+    // the last rows may have arrived together with the change of status
+    if (state.rows.length < state.done) state = { ...state, rows: (await benchmarkProgress(state.id, 0)).rows };
+    return { benchmark: state };
+  };
+
+  const runAll = async () => {
+    const large = ready.filter((p) => p.benchmark);
+    if (large.length) {
+      const known = await getBenchmarks().catch(() => []);
+      const counts = large.map((p) => {
+        const size = known.find((b) => b.name === p.benchmark!.name)?.questions ?? 0;
+        return Math.min(size, p.benchmark!.limit ?? size) * p.benchmark!.k;
+      });
+      const answers = counts.reduce((a, b) => a + b, 0);
+      if (!confirm(`This will generate at least ${answers} queries with the chosen models, which may cost money. Start?`)) return;
+    }
+    stopping.current = false;
+    setBusy(true);
+    const problems: string[] = [];
+    for (const p of ready) {
+      if (stopping.current) break;
+      const base = { code: p.code, nodeIds: p.node_ids };
+      const update = (r: Partial<Run>) => {
+        const run: Run = { ...base, running: false, ...r };
+        setRuns((all) => ({ ...all, [p.generate_id]: run }));
+        return run;
+      };
+      update({ running: true });
+      let run: Run;
+      try {
+        run = update(p.benchmark ? await runBenchmark(p, update) : await askOnce(graph, p.generate_id));
+      } catch (e) {
+        run = update({ error: message(e) });
+      }
+      activeBenchmark.current = null;
+      if (run.error) continue;
+      for (const node of nodes.filter((n) => p.node_ids.includes(n.id) && n.data.params.auto && widgets.get(n.data.type)!.category === "Save")) {
+        await save(node.data.type, node.data.params, run, p.generate_id).catch((e) => problems.push(message(e)));
+      }
+    }
+    if (problems.length) setError(`Not saved: ${[...new Set(problems)].join(" ")}`);
     setBusy(false);
+  };
+  const stop = () => {
+    stopping.current = true;
+    if (activeBenchmark.current) stopBenchmark(activeBenchmark.current).catch((e) => setError(message(e)));
   };
 
   const nameKey = JSON.stringify(nodes.filter((n) => n.data.type === "generate").map((n) => [n.id, String(n.data.params.name ?? "").trim()]));
@@ -175,7 +235,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
     const status = new Map<string, Status>();
     for (const [id, r] of Object.entries(runs)) {
       const stale = pipelines.find((p) => p.generate_id === id)?.code !== r.code;
-      const failed = r.error || (r.result && !r.result.dry_run && !r.result.executed);
+      const failed = r.error || r.benchmark?.status === "failed" || (r.result && !r.result.dry_run && !r.result.executed);
       const state: Status = r.running ? "running" : stale ? "stale" : failed ? "failed" : "done";
       const covered = stale ? r.nodeIds : pipelines.find((p) => p.generate_id === id)!.node_ids;
       for (const nodeId of covered) if (status.get(nodeId) !== "running") status.set(nodeId, state);
@@ -206,8 +266,9 @@ function Editor({ catalog }: { catalog: Catalog }) {
           </select>
           <button onClick={() => fileInput.current!.click()}><FolderOpen aria-hidden />Open</button>
           <input ref={fileInput} type="file" accept=".json,application/json" hidden onChange={openFile} />
-          <button onClick={save}><Save aria-hidden />Save</button>
+          <button onClick={saveFile}><Save aria-hidden />Save</button>
           <span className="spacer" />
+          {busy && ready.some((p) => p.benchmark) && <button onClick={stop}><Square aria-hidden />Stop</button>}
           <button className="primary" disabled={busy || !upToDate || !ready.length} onClick={runAll}>
             <Play aria-hidden />{busy ? "Running…" : ready.length > 1 ? `Run ${ready.length} pipelines` : "Run"}
           </button>
@@ -239,6 +300,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
           <Inspector key={node.id} node={node} widget={widgets.get(node.data.type)!} catalog={catalog} models={models} pipelines={pipelines} runs={runs}
             names={context.captions} wide={wide} onWide={setWide}
             onChange={(params) => setNodes((all) => all.map((n) => (n.id === node.id ? { ...n, data: { ...n.data, params } } : n)))}
+            onSave={(run, id) => save(node.data.type, node.data.params, run, id)}
             onDelete={() => {
               setNodes((all) => all.filter((n) => n.id !== node.id));
               setEdges((all) => all.filter((e) => e.source !== node.id && e.target !== node.id));

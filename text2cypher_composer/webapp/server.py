@@ -16,13 +16,15 @@ from urllib.parse import urlsplit
 
 import neo4j
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from langchain_community.graphs import Neo4jGraph
 from pydantic import BaseModel
 
 from ..core import run
+from ..evaluation import evaluate_technique
 from ..rag import RAGDataset
+from . import benchmark
 from .catalog import CATEGORIES, WIDGETS
 from .compare import compare_results
 from .compiler import MODEL_OPTIONS, Graph, Pipeline, compile_graph, run_options, to_python
@@ -30,6 +32,7 @@ from .models import PROVIDERS, list_endpoint_models, list_models, load_model, mo
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_ROWS = 5000
+EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 MAX_CONNECTIONS = 4
 QUERY_TIMEOUT_SECONDS = 60
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
@@ -43,6 +46,14 @@ class RunRequest(BaseModel):
 class Endpoint(BaseModel):
     base_url: str
     api_key: str = ""
+
+
+class Upload(BaseModel):
+    files: Dict[str, str]  # content by file name
+
+
+class Rows(BaseModel):
+    rows: List[Dict[str, Any]]
 
 
 class QueryResult(BaseModel):
@@ -98,8 +109,8 @@ def load_spacy(name: str) -> Any:
     return spacy.load(name)
 
 
-def execute(pipeline: Pipeline) -> Any:
-    """Build the objects `pipeline` describes and hand everything to `run()`."""
+def build_arguments(pipeline: Pipeline) -> Dict[str, Any]:
+    """The arguments `run()` and `evaluate_technique()` share, with every object they need."""
     kwargs = {k: load_model(v) if k in MODEL_OPTIONS else v for k, v in run_options(pipeline).items()}
     if pipeline.dataset is not None:
         settings = dict(pipeline.dataset)
@@ -116,12 +127,24 @@ def execute(pipeline: Pipeline) -> Any:
         from ..schemalink_adapter import schemalink_ie_engine
 
         kwargs["ie_engine"] = schemalink_ie_engine()
-    return run(
-        input_NL=pipeline.question,
-        model=load_model(pipeline.model),
-        database=connect(pipeline.database),
-        technique=pipeline.technique,
+    return {
+        "model": load_model(pipeline.model),
+        "database": connect(pipeline.database),
+        "technique": pipeline.technique,
         **kwargs,
+    }
+
+
+def execute(pipeline: Pipeline) -> Any:
+    return run(input_NL=pipeline.question, **build_arguments(pipeline))
+
+
+def start_benchmark(pipeline: Pipeline) -> benchmark.Job:
+    settings = pipeline.benchmark
+    df = benchmark.load(settings["name"], settings["limit"])
+    job = benchmark.Job(pipeline.technique, model_label(pipeline.model), settings["k"], len(df))
+    return benchmark.start(
+        job, lambda on_question: evaluate_technique(df, k=job.k, on_question=on_question, **build_arguments(pipeline))
     )
 
 
@@ -152,6 +175,7 @@ def describe(pipeline: Pipeline) -> Dict[str, Any]:
         "generate_id": pipeline.generate_id,
         "node_ids": pipeline.node_ids,
         "technique": pipeline.technique,
+        "benchmark": pipeline.benchmark,
         "issues": [dataclasses.asdict(i) for i in pipeline.issues],
         "code": None if pipeline.issues else to_python(pipeline),
     }
@@ -200,13 +224,19 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
     def compile_(graph: Graph) -> Dict[str, Any]:
         return {"pipelines": [describe(p) for p in _compile(graph)]}
 
-    @app.post("/api/run")
-    def run_(request: RunRequest) -> Dict[str, Any]:
+    def ready_pipeline(request: RunRequest) -> Pipeline:
         pipeline = next((p for p in _compile(request.graph) if p.generate_id == request.generate_id), None)
         if pipeline is None:
             raise HTTPException(404, "No such pipeline.")
         if pipeline.issues:
             raise HTTPException(400, " ".join(i.message for i in pipeline.issues))
+        return pipeline
+
+    @app.post("/api/run")
+    def run_(request: RunRequest) -> Dict[str, Any]:
+        pipeline = ready_pipeline(request)
+        if pipeline.benchmark:
+            raise HTTPException(400, "This pipeline runs a benchmark.")
         started = time.perf_counter()
         try:
             result = execute(pipeline)
@@ -214,6 +244,54 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
             raise HTTPException(502, f"{type(e).__name__}: {e}") from e
         data = {**serialize_result(result), "model": model_label(pipeline.model)}
         return {"result": data, "seconds": round(time.perf_counter() - started, 2)}
+
+    @app.get("/api/benchmarks")
+    def benchmarks() -> List[Dict[str, Any]]:
+        return benchmark.list_benchmarks()
+
+    @app.post("/api/benchmarks")
+    def upload_benchmark(upload: Upload) -> Dict[str, Any]:
+        try:
+            return benchmark.save(upload.files)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    def find_job(job_id: str) -> benchmark.Job:
+        job = benchmark.get(job_id)
+        if job is None:
+            raise HTTPException(404, "This benchmark run is no longer available: the app was restarted.")
+        return job
+
+    @app.post("/api/benchmark-runs")
+    def run_benchmark(request: RunRequest) -> Dict[str, Any]:
+        pipeline = ready_pipeline(request)
+        if not pipeline.benchmark:
+            raise HTTPException(400, "This pipeline has no benchmark.")
+        try:
+            return to_jsonable(start_benchmark(pipeline).describe())
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.get("/api/benchmark-runs/{job_id}")
+    def benchmark_progress(job_id: str, after: int = 0) -> Dict[str, Any]:
+        return to_jsonable(find_job(job_id).describe(after))
+
+    @app.post("/api/benchmark-runs/{job_id}/stop")
+    def stop_benchmark(job_id: str) -> Dict[str, Any]:
+        find_job(job_id).stop = True
+        return {}
+
+    @app.get("/api/benchmark-runs/{job_id}/report")
+    def benchmark_report(job_id: str, format: str = "json") -> Response:
+        """Every column of `EvaluationReport.to_dataframe()`."""
+        job = find_job(job_id)
+        if format == "xlsx":
+            return Response(benchmark.report_excel(job), media_type=EXCEL)
+        return JSONResponse(to_jsonable(job.report().to_dataframe().to_dict("records")))
+
+    @app.post("/api/excel")
+    def excel(data: Rows) -> Response:
+        return Response(benchmark.to_excel(data.rows), media_type=EXCEL)
 
     @app.post("/api/compare")
     def compare(request: CompareRequest) -> Dict[str, Any]:

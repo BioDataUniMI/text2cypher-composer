@@ -153,6 +153,22 @@ const TEMPLATES: Record<string, Template> = {
       ["generate", "cypher"], ["generate", "table"], ["generate", "chart"],
     ],
   },
+  "Benchmark": {
+    nodes: {
+      benchmark: ["benchmark", 0, 0],
+      model: ["model", 0, 140],
+      neo4j: ["neo4j", 0, 280],
+      schema: ["schema", 200, 280],
+      generate: ["generate", 400, 140],
+      metrics: ["metrics_view", 600, 0],
+      table: ["table_view", 600, 140],
+      save: ["save_data", 600, 280, { format: "xlsx" }],
+    },
+    edges: [
+      ["benchmark", "generate"], ["model", "generate"], ["neo4j", "generate"], ["neo4j", "schema"], ["schema", "generate"],
+      ["generate", "metrics"], ["generate", "table"], ["generate", "save"],
+    ],
+  },
   "Vanilla vs Schema": {
     nodes: {
       question: ["question", 0, 0],

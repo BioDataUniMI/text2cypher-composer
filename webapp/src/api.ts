@@ -1,6 +1,6 @@
-import type { Canvas, Catalog, Comparison, Models, Pipeline, Result, Row } from "./types";
+import type { BenchmarkInfo, BenchmarkRun, Canvas, Catalog, Comparison, Models, Pipeline, Result, Row } from "./types";
 
-async function request<T>(path: string, body?: unknown): Promise<T> {
+async function send(path: string, body?: unknown): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(path, body === undefined ? undefined : {
@@ -11,13 +11,14 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
   } catch {
     throw new Error("Can't reach the app's server. Is text2cypher-composer-app still running?");
   }
-  const data = await response.json().catch(() => null);
   if (!response.ok) {
-    const detail = data?.detail;
+    const detail = (await response.json().catch(() => null))?.detail;
     throw new Error(typeof detail === "string" ? detail : `The server answered with error ${response.status}.`);
   }
-  return data as T;
+  return response;
 }
+
+const request = async <T,>(path: string, body?: unknown): Promise<T> => (await send(path, body)).json();
 
 export const toGraph = ({ nodes, edges }: Canvas) => ({
   nodes: nodes.map((n) => ({ id: n.id, type: n.data.type, params: n.data.params })),
@@ -40,3 +41,13 @@ export const compile = (graph: Graph) => request<{ pipelines: Pipeline[] }>("/ap
 
 export const run = (graph: Graph, generateId: string) =>
   request<{ result: Result; seconds: number }>("/api/run", { graph, generate_id: generateId });
+
+export const getBenchmarks = () => request<BenchmarkInfo[]>("/api/benchmarks");
+export const uploadBenchmark = (files: Record<string, string>) => request<BenchmarkInfo>("/api/benchmarks", { files });
+export const startBenchmark = (graph: Graph, generateId: string) =>
+  request<BenchmarkRun>("/api/benchmark-runs", { graph, generate_id: generateId });
+export const benchmarkProgress = (id: string, after: number) => request<BenchmarkRun>(`/api/benchmark-runs/${id}?after=${after}`);
+export const stopBenchmark = (id: string) => request<object>(`/api/benchmark-runs/${id}/stop`, {});
+export const benchmarkReport = (id: string) => request<Row[]>(`/api/benchmark-runs/${id}/report`);
+export const benchmarkExcel = async (id: string) => (await send(`/api/benchmark-runs/${id}/report?format=xlsx`)).blob();
+export const excel = async (rows: Row[]) => (await send("/api/excel", { rows })).blob();

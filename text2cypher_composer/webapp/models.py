@@ -96,14 +96,25 @@ def list_endpoint_models(base_url: str, api_key: str = "") -> Dict[str, Any]:
     """The models an OpenAI-compatible server offers, or why they can't be listed."""
     if not base_url.startswith(("http://", "https://")):
         return {"models": [], "error": "The address must start with http:// or https://."}
+    base_url, headers = base_url.rstrip("/"), {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        data = _get(base_url.rstrip("/") + "/models", {"Authorization": f"Bearer {api_key}"} if api_key else {})
-        return {"models": sorted(str(m["id"]) for m in data["data"]), "error": None}
+        try:
+            names = [m["id"] for m in _get(f"{base_url}/models", headers)["data"]]
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code != 404 or not base_url.endswith("/v1"):
+                raise
+            # older versions of Ollama only list their models in their own API
+            names = [m["name"] for m in _get(base_url[: -len("/v1")] + "/api/tags", headers)["models"]]
+        return {"models": sorted(map(str, names)), "error": None}
     except httpx.ConnectError:
         reason = "Nothing answers at this address. Is the server running?"
     except httpx.HTTPStatusError as e:
         code = e.response.status_code
-        reason = "The server wants a valid API key." if code in (401, 403) else f"The server answered with error {code}."
+        reason = (
+            "The server wants a valid API key." if code in (401, 403)
+            else "This server doesn't list its models. Check that the address ends in /v1, or type the model's name." if code == 404
+            else f"The server answered with error {code}."
+        )
     except Exception as e:  # not an OpenAI-compatible answer, a timeout, ...
         reason = f"The server didn't list its models ({type(e).__name__})."
     return {"models": [], "error": reason}

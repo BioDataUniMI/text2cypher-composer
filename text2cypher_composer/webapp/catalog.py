@@ -25,7 +25,7 @@ FALLBACK_MODELS = ["gpt-4o", "gpt-4o-mini", "claude-sonnet-5", "gemini-2.5-flash
 
 def _field(name: str, label: str, kind: str, default: Any = None, **extra: Any) -> Dict[str, Any]:
     """`kind` is one of text, textarea, password, number, boolean, select, multiselect, column, model,
-    endpoint_model.
+    endpoint_model, benchmark.
 
     A "column" is one of the last result's columns, a "model" one of the providers' models,
     an "endpoint_model" one of those served at the widget's `base_url`. Fields marked `private` are
@@ -58,13 +58,32 @@ def _widget(
     }
 
 
-CATEGORIES = ["Input", "Schema", "RAG", "Generation", "Retry", "Output"]
+def _save_fields(*formats: str) -> List[Dict[str, Any]]:
+    return [
+        _field("filename", "File name", "text", "", help="Empty: the pipeline's name."),
+        _field("format", "Format", "select", formats[0], options=list(formats)),
+        _field("auto", "Save after every run", "boolean", False),
+    ]
+
+
+CATEGORIES = ["Input", "Schema", "RAG", "Generation", "Retry", "Output", "Save"]
 
 WIDGETS: List[Dict[str, Any]] = [
     _widget(
         "question", "Question", "Input", "The natural-language question to translate.",
         output="question",
         fields=[_field("text", "Question", "textarea", "", placeholder="How many genes are there?")],
+    ),
+    _widget(
+        "benchmark", "Benchmark", "Input",
+        "A set of questions with their correct queries. Connect it in place of Question to evaluate "
+        "the pipeline on all of them.",
+        output="question",
+        fields=[
+            _field("name", "Benchmark", "benchmark", ""),
+            _field("limit", "Questions to use", "number", None, min=1, help="A random sample, always the same. Empty: all."),
+            _field("k", "Attempts per question", "number", 1, min=1, help="With more than one you also get pass@2, pass@3..."),
+        ],
     ),
     _widget(
         "neo4j", "Neo4j", "Input",
@@ -224,7 +243,26 @@ WIDGETS: List[Dict[str, Any]] = [
         "Compares the results, queries and costs of the pipelines connected to it.",
         required=["result"], multiple=True,
     ),
+    _widget(
+        "metrics_view", "Benchmark metrics", "Output",
+        "How often the pipeline gives the right answer, and how close it gets, on a benchmark.",
+        required=["result"],
+    ),
     _widget("validation_view", "Validation", "Output", "CyVer's report and Neo4j's errors.", required=["result"]),
+    _widget(
+        "save_data", "Save data", "Save",
+        "Downloads the rows returned by Neo4j or, for a benchmark, every question with its metrics.",
+        required=["result"], fields=_save_fields("csv", "xlsx", "json"),
+    ),
+    _widget(
+        "save_chart", "Save chart", "Save", "Downloads the chart that suits the result.",
+        required=["result"], fields=_save_fields("png", "svg"),
+    ),
+    _widget(
+        "save_run", "Save run", "Save",
+        "Downloads everything about the run: result, queries, prompts, metrics, the pipeline and its Python code.",
+        required=["result"], fields=_save_fields("json"),
+    ),
 ]
 
 WIDGETS_BY_TYPE: Dict[str, Dict[str, Any]] = {w["type"]: w for w in WIDGETS}

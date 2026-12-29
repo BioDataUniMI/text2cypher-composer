@@ -1,8 +1,10 @@
-import { Maximize2, Minimize2, Trash2 } from "lucide-react";
+import { Download, Maximize2, Minimize2, Trash2 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { getEndpointModels } from "./api";
+import { BenchmarkPicker } from "./Benchmark";
 import { columnNames, flatten } from "./chartData";
 import { Compare } from "./Compare";
+import { metricRows } from "./metrics";
 import { CopyButton, Results } from "./Results";
 import type { Catalog, Field, Models, Params, Pipeline, Run, Widget, WidgetNodeType } from "./types";
 import { WidgetIcon } from "./WidgetNode";
@@ -92,6 +94,8 @@ function FieldInput({ field, value, columns, models, params, onChange }: { field
         <textarea id={id} rows={3} value={text} placeholder={field.placeholder} onChange={(e) => onChange(e.target.value)} />
       ) : field.kind === "model" ? (
         <ModelSelect id={id} value={text} models={models} fallback={field.options ?? []} onChange={onChange} />
+      ) : field.kind === "benchmark" ? (
+        <BenchmarkPicker id={id} value={text} onChange={onChange} />
       ) : field.kind === "endpoint_model" ? (
         <EndpointModel id={id} value={text} baseUrl={String(params.base_url ?? "http://localhost:11434/v1")} apiKey={String(params.api_key ?? "")} onChange={onChange} />
       ) : field.kind === "select" || field.kind === "column" ? (
@@ -111,6 +115,18 @@ function FieldInput({ field, value, columns, models, params, onChange }: { field
   );
 }
 
+function SaveButton({ save }: { save: () => Promise<string> }) {
+  const [outcome, setOutcome] = useState<{ file?: string; error?: string }>({});
+  const click = () => save().then((file) => setOutcome({ file }), (e) => setOutcome({ error: e instanceof Error ? e.message : String(e) }));
+  return (
+    <div>
+      <button onClick={click}><Download aria-hidden />Save now</button>
+      {outcome.file && <p className="note">Saved {outcome.file} in your browser's downloads.</p>}
+      {outcome.error && <p className="error">{outcome.error}</p>}
+    </div>
+  );
+}
+
 interface Props {
   node: WidgetNodeType;
   widget: Widget;
@@ -123,9 +139,10 @@ interface Props {
   onWide: (wide: boolean) => void;
   onChange: (params: Params) => void;
   onDelete: () => void;
+  onSave: (run: Run, pipelineId: string) => Promise<string>;
 }
 
-export function Inspector({ node, widget, catalog, models, pipelines, runs, names, wide, onWide, onChange, onDelete }: Props) {
+export function Inspector({ node, widget, catalog, models, pipelines, runs, names, wide, onWide, onChange, onDelete, onSave }: Props) {
   const params = node.data.params;
   const valueOf = (f: Field) => (f.name in params ? params[f.name] : f.default);
   const visible = widget.fields.filter((f) =>
@@ -139,7 +156,10 @@ export function Inspector({ node, widget, catalog, models, pipelines, runs, name
   const entries = mine.flatMap(([id, r]) =>
     r.result ? [{ id, name: names.get(id) ?? "Pipeline", result: r.result, seconds: r.seconds ?? 0, stale: isStale(id, r) }] : [],
   );
-  const columns = [...new Set(mine.flatMap(([, r]) => columnNames(flatten(r.result?.result ?? []))))];
+  const columns = [...new Set(mine.flatMap(([, r]) => columnNames(r.benchmark ? metricRows(r.benchmark) : flatten(r.result?.result ?? []))))];
+  const benchmarks = mine.flatMap(([id, r]) =>
+    r.benchmark?.rows.length ? [{ id, name: names.get(id) ?? "Pipeline", model: r.benchmark.summary?.model ?? "", benchmark: r.benchmark }] : [],
+  );
   const code = node.data.type === "generate" ? pipelines.find((p) => p.generate_id === node.id)?.code : null;
   const model = String(params.model ?? widget.fields[0]?.default ?? "");
   const key = node.data.type === "model" ? API_KEY_FOR.find(([prefix]) => model.startsWith(prefix))![1] : null;
@@ -164,8 +184,9 @@ export function Inspector({ node, widget, catalog, models, pipelines, runs, name
         <FieldInput key={f.name} field={f} value={valueOf(f)} columns={columns} models={models} params={params} onChange={(v) => onChange({ ...params, [f.name]: v })} />
       ))}
       {code && <div className="toolbar"><CopyButton text={code} label="Copy as Python" /></div>}
+      {widget.category === "Save" && (mine.length ? mine.map(([id, r]) => <SaveButton key={id} save={() => onSave(r, id)} />) : <p className="note">Run the pipeline, then save its result here.</p>)}
       {node.data.type === "compare" && mine.filter(([, r]) => r.error).map(([id, r]) => <p className="error" key={id}>{names.get(id)}: {r.error}</p>)}
-      {node.data.type === "compare" ? <Compare entries={entries} /> : mine.map(([id, r]) => (
+      {node.data.type === "compare" ? <Compare entries={entries} benchmarks={benchmarks} /> : mine.map(([id, r]) => (
         <Results key={id} type={node.data.type} params={params} run={r} title={mine.length > 1 ? names.get(id) ?? "Result" : null}
           stale={isStale(id, r)} />
       ))}

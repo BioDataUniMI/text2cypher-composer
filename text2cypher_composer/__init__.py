@@ -9,6 +9,7 @@ from .evaluation import (
     QuestionEvaluation,
     evaluate_technique,
     save_evaluation_report,
+    summarize_evaluations,
 )
 from .finetune_dataset import (
     GPTFinetuneJSONL,
@@ -94,6 +95,7 @@ __all__ = [
     "EvaluationSummary",
     "QuestionEvaluation",
     "save_evaluation_report",
+    "summarize_evaluations",
     "jaro_winkler_similarity",
     "normalized_levenshtein_similarity",
     "jaccard_similarity",

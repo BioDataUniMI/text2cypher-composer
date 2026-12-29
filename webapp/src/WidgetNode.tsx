@@ -1,6 +1,6 @@
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import {
-  Bot, ChartColumn, ClipboardCheck, Code, Columns2, Database, FileText, FolderOpen, Layers, LifeBuoy, MessageCircleQuestion, Cpu, Server,
+  Bot, ChartColumn, FileChartColumn, FileDown, FileSpreadsheet, Gauge, ListChecks, ClipboardCheck, Code, Columns2, Database, FileText, FolderOpen, Layers, LifeBuoy, MessageCircleQuestion, Cpu, Server,
   Network, Scale, Search, ShieldCheck, Sparkles, Table, TrendingUp, type LucideIcon,
 } from "lucide-react";
 import { createContext, useContext } from "react";
@@ -12,6 +12,7 @@ const ICONS: Record<string, LucideIcon> = {
   rag_judge: Scale, generate: Sparkles, rescue: LifeBuoy, cascade: Layers, adaptive_rag: TrendingUp,
   verification: ShieldCheck, prompt_view: FileText, cypher_view: Code, table_view: Table, chart_view: ChartColumn,
   validation_view: ClipboardCheck, compare: Columns2,
+  benchmark: ListChecks, metrics_view: Gauge, save_data: FileSpreadsheet, save_chart: FileChartColumn, save_run: FileDown,
 };
 
 export type Status = "issue" | "running" | "done" | "stale" | "failed";

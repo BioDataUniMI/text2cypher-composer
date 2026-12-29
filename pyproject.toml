@@ -58,8 +58,8 @@ local-embeddings = [
     "langchain-huggingface>=0.0.3",
 ]
 schemalink = ["schemalink-engine>=0.1"]
-webapp = ["fastapi>=0.110", "uvicorn>=0.23", "httpx>=0.24"]
-test = ["pytest>=7", "fastapi>=0.110", "httpx>=0.24"]
+webapp = ["fastapi>=0.110", "uvicorn>=0.23", "httpx>=0.24", "openpyxl>=3.1"]
+test = ["pytest>=7", "fastapi>=0.110", "uvicorn>=0.23", "httpx>=0.24", "openpyxl>=3.1"]
 
 [project.scripts]
 text2cypher-composer-app = "text2cypher_composer.webapp.cli:main"

@@ -11,6 +11,7 @@ const widget = (type: string, output: string | null, required: string[] = [], op
 const widgets: Widgets = new Map([
   widget("question", "question"),
   widget("model", "model"),
+  widget("benchmark", "question"),
   widget("neo4j", "database", [], [], [{ name: "uri", kind: "text" }, { name: "password", kind: "password", private: true }]),
   widget("dataset", "dataset"),
   widget("schema", "schema", ["database"]),
@@ -18,7 +19,7 @@ const widgets: Widgets = new Map([
   widget("rag_judge", "examples", ["examples"], ["model"]),
   widget("generate", "result", ["question", "database", "model"], ["schema", "examples"]),
   widget("rescue", "result", ["result"]),
-  ...["cypher_view", "table_view", "chart_view", "compare"].map((t) => widget(t, null, ["result"])),
+  ...["cypher_view", "table_view", "chart_view", "compare", "metrics_view", "save_data"].map((t) => widget(t, null, ["result"])),
 ]);
 
 beforeEach(() => {

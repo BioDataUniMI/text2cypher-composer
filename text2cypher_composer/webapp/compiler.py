@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Set, Union
 from pydantic import BaseModel, Field
 
 from ..techniques import SchemaMode, Technique
+from .benchmark import path_of as benchmark_path
 from .catalog import COMPONENT_MODES, NLP_MODES, PRUNING_MODES, WIDGETS_BY_TYPE
 
 
@@ -58,6 +59,7 @@ class Pipeline:
     issues: List[Issue] = field(default_factory=list)
     technique: Optional[str] = None
     question: str = ""
+    benchmark: Optional[Dict[str, Any]] = None  # replaces the question
     model: ModelSpec = ""
     database: Dict[str, str] = field(default_factory=dict)
     dataset: Optional[Dict[str, Any]] = None
@@ -129,9 +131,16 @@ class _Compiler:
         inputs = self._inputs(p, generate)
 
         if "question" in inputs:
-            p.question = self._param(inputs["question"], "text") or ""
-            if not p.question:
-                p.issues.append(Issue(inputs["question"].id, "Write a question."))
+            source = inputs["question"]
+            if source.type == "benchmark":
+                p.benchmark = {name: self._param(source, name) for name in ("name", "limit", "k")}
+                p.benchmark["k"] = p.benchmark["k"] or 1
+                if not p.benchmark["name"]:
+                    p.issues.append(Issue(source.id, "Upload or choose a benchmark."))
+            else:
+                p.question = self._param(source, "text") or ""
+                if not p.question:
+                    p.issues.append(Issue(source.id, "Write a question."))
         if "model" in inputs:
             p.model = self._model(p, inputs["model"])
         if "database" in inputs:
@@ -254,14 +263,14 @@ class _Compiler:
             p.options["rag_judge_model"] = self._model(p, inputs["model"])
 
     def _retry_chain(self, p: Pipeline, generate: Node) -> None:
-        """Follow the Retry widgets downstream of `generate`, up to the Output ones."""
+        """Follow the Retry widgets downstream of `generate`, up to the Output and Save ones."""
         current, seen = generate, {generate.id}
         chain: List[Node] = []
         view_types: Set[str] = set()
         while True:
             targets = [self.nodes[e.target] for e in self.edges if e.source == current.id]
             steps = [t for t in targets if WIDGETS_BY_TYPE[t.type]["category"] == "Retry"]
-            views = [t for t in targets if WIDGETS_BY_TYPE[t.type]["category"] == "Output"]
+            views = [t for t in targets if WIDGETS_BY_TYPE[t.type]["category"] in ("Output", "Save")]
             view_types |= {v.type for v in views}
             for view in views:
                 p.node_ids.append(view.id)
@@ -282,7 +291,7 @@ class _Compiler:
             seen.add(current.id)
             p.node_ids.append(current.id)
             chain.append(current)
-        p.preview = view_types == {"prompt_view"}
+        p.preview = view_types == {"prompt_view"} and p.benchmark is None
         for node in chain:
             self._retry(p, node, self._inputs(p, node))
         self._check_retries(p, chain)
@@ -340,7 +349,8 @@ def run_options(pipeline: Pipeline) -> Dict[str, Any]:
 
 def to_python(pipeline: Pipeline) -> str:
     """The script equivalent to `pipeline`. Passwords and keys are never written out."""
-    imports = ["run", "show"]
+    benchmark = pipeline.benchmark
+    imports = ["evaluate_technique"] if benchmark else ["run", "show"]
     lines: List[str] = []
     uses_env = False
 
@@ -359,7 +369,7 @@ def to_python(pipeline: Pipeline) -> str:
         return name
 
     args: List[str] = [
-        f"input_NL={pipeline.question!r}",
+        "df" if benchmark else f"input_NL={pipeline.question!r}",
         f"model={model(pipeline.model, 'model')}",
     ]
     database = [f"    {k!r}: {v!r}," for k, v in pipeline.database.items() if k != "password"]
@@ -386,11 +396,23 @@ def to_python(pipeline: Pipeline) -> str:
     for key, value in run_options(pipeline).items():
         args.append(f"{key}={model(value, key) if key in MODEL_OPTIONS else repr(value)}")
 
+    if benchmark:
+        args.append(f"k={benchmark['k']}")
+        lines.append(f"df = pd.read_json({str(benchmark_path(benchmark['name']))!r})")
+        if benchmark["limit"]:
+            lines.append(f"df = df.sample(min({benchmark['limit']}, len(df)), random_state=42).sort_index()")
+
     header = []
     if "password" in pipeline.database or uses_env:
         header += ["import os", ""]
     if pipeline.spacy_model:
         header += ["import spacy"]
+    if benchmark:
+        header.append("import pandas as pd")
     header.append(f"from text2cypher_composer import {', '.join(imports)}")
     body = [f"    {a}" if "  #" in a else f"    {a}," for a in args]
-    return "\n".join([*header, "", *lines, "result = run(", *body, ")", "show(result)", ""])
+    return "\n".join([
+        *header, "", *lines,
+        *(["report = evaluate_technique("] if benchmark else ["result = run("]),
+        *body, ")", "print(report.summary)" if benchmark else "show(result)", "",
+    ])

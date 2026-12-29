@@ -505,8 +505,203 @@ def test_endpoint_models_are_listed(client, monkeypatch):
     assert "running" in ask(base_url="http://h/v1")["error"]
 
 
+def test_older_ollama_servers_list_their_models_too(client, monkeypatch):
+    import httpx
+
+    from text2cypher_composer.webapp import models
+
+    def get(url, headers):
+        if url == "http://ollama/api/tags":
+            return {"models": [{"name": "llama2:latest"}]}
+        response = httpx.Response(404, request=httpx.Request("GET", url))
+        raise httpx.HTTPStatusError("not found", request=response.request, response=response)
+
+    monkeypatch.setattr(models, "_get", get)
+    ask = lambda url: client.post("/api/endpoint-models", json={"base_url": url}).json()  # noqa: E731
+    assert ask("http://ollama/v1") == {"models": ["llama2:latest"], "error": None}
+    assert "type the model's name" in ask("http://other/v1")["error"]
+
+
 def test_secrets_are_private():
     for widget in WIDGETS:
         for f in widget["fields"]:
             if f["kind"] == "password" or f["name"] == "trust_remote_code":
                 assert f["private"] is True
+
+
+@pytest.fixture
+def benchmarks(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEXT2CYPHER_COMPOSER_HOME", str(tmp_path / "home"))
+
+
+GOLD = '[{"question": "q1", "cypher": "RETURN 1"}, {"question": "q2", "cypher": "RETURN 2"}, {"question": "q3", "cypher": "RETURN 3"}]'
+
+
+def upload(client, **files):
+    return client.post("/api/benchmarks", json={"files": {k.replace("__", "."): v for k, v in files.items()}})
+
+
+def test_benchmark_upload_formats(client, benchmarks):
+    assert upload(client, a__json=GOLD).json() == {"name": "a", "questions": 3}
+    assert upload(client, b__jsonl='{"Question": "q", "query": "c"}\n\n').json()["questions"] == 1
+    assert upload(client, c__csv='\ufeffquestion;cypher\n"a;b";RETURN 1\n').json()["questions"] == 1
+    assert client.get("/api/benchmarks").json() == [
+        {"name": "a", "questions": 3}, {"name": "b", "questions": 1}, {"name": "c", "questions": 1},
+    ]
+
+
+def test_several_benchmark_files_become_levels(benchmarks):
+    from text2cypher_composer.webapp import benchmark
+
+    rows = benchmark.parse({"1hop.json": GOLD, "2hop.json": '[{"question": "q", "cypher": "c", "level": "own"}]'})
+    assert [r["level"] for r in rows] == ["1hop"] * 3 + ["own"]
+
+
+@pytest.mark.parametrize(
+    "files, message",
+    [
+        ({"a__json": "{"}, "valid JSON"),
+        ({"a__json": "[]"}, "list of questions"),
+        ({"a__json": '[{"question": "q"}]'}, "no 'cypher' column"),
+        ({"a__json": '[{"question": "q", "cypher": ""}]'}, "entry 1"),
+        ({"a__txt": "x"}, ".json, .jsonl or .csv"),
+        ({}, "at least one"),
+    ],
+)
+def test_bad_benchmarks_are_explained(client, benchmarks, files, message):
+    response = upload(client, **files)
+    assert response.status_code == 400
+    assert message in response.json()["detail"]
+
+
+def test_benchmark_names_stay_in_their_folder(benchmarks):
+    from text2cypher_composer.webapp import benchmark
+
+    assert benchmark.path_of("../../etc/passwd").parent == benchmark.home()
+
+
+def benchmark_graph(**params):
+    return graph({"q": ("benchmark", {"name": "a", **params}), "t": ("metrics_view", {})}, ["g>t"])
+
+
+def wait_for(client, job_id):
+    import time
+
+    for _ in range(200):
+        data = client.get(f"/api/benchmark-runs/{job_id}").json()
+        if data["status"] != "running":
+            return data
+        time.sleep(0.01)
+    raise AssertionError("the benchmark didn't end")
+
+
+def run_benchmark(client, answer, **params):
+    """Evaluate the uploaded benchmark: `answer(question)` stands in for `run()`."""
+    def fake_run(question, model, **_):
+        cypher, rows = answer(question)
+        return Text2CypherResult(
+            question=question, technique="vanilla", model="m", cypher=cypher, initial_cypher=cypher, prompt=[],
+            executed=True, result=rows,
+        )
+
+    with patch.object(server, "connect"), \
+         patch("text2cypher_composer.evaluation.resolve_database", side_effect=lambda d: d), \
+         patch("text2cypher_composer.evaluation.execute_cypher", side_effect=lambda g, c: [{"n": int(c[-1])}]), \
+         patch("text2cypher_composer.evaluation.run", side_effect=fake_run):
+        started = client.post("/api/benchmark-runs", json={"graph": benchmark_graph(**params), "generate_id": "g"})
+        assert started.status_code == 200, started.text
+        return wait_for(client, started.json()["id"])
+
+
+def test_benchmark_run_end_to_end(client, benchmarks):
+    upload(client, a__json=GOLD)
+    data = run_benchmark(client, lambda q: ("RETURN 1", [{"n": 1}]), k=2)
+    assert (data["status"], data["done"], data["total"]) == ("done", 3, 3)
+    assert data["summary"]["pass_at_k"] == {"1": pytest.approx(1 / 3), "2": pytest.approx(1 / 3)}
+    assert [r["pass@1"] for r in data["rows"]] == [True, False, False]
+    assert len(client.get(f"/api/benchmark-runs/{data['id']}?after=2").json()["rows"]) == 1
+    full = client.get(f"/api/benchmark-runs/{data['id']}/report").json()
+    assert full[0]["gold_data"] == [{"n": 1}]
+    excel = client.get(f"/api/benchmark-runs/{data['id']}/report?format=xlsx")
+    assert excel.content[:2] == b"PK"
+
+
+def test_benchmark_keeps_results_when_it_fails(client, benchmarks):
+    upload(client, a__json=GOLD)
+
+    def answer(question):
+        if question == "q2":
+            raise RuntimeError("rate limit")
+        return "RETURN 1", [{"n": 1}]
+
+    data = run_benchmark(client, answer)
+    assert (data["status"], data["done"], data["error"]) == ("failed", 1, "RuntimeError: rate limit")
+
+
+def test_benchmark_can_be_stopped(client, benchmarks):
+    from text2cypher_composer.webapp import benchmark
+
+    upload(client, a__json=GOLD)
+
+    def answer(question):
+        for job in benchmark._jobs.values():
+            job.stop = True
+        return "RETURN 1", [{"n": 1}]
+
+    data = run_benchmark(client, answer)
+    assert (data["status"], data["done"]) == ("stopped", 1)
+
+
+def test_benchmark_sample_is_stable(client, benchmarks):
+    from text2cypher_composer.webapp import benchmark
+
+    upload(client, a__json=GOLD)
+    assert list(benchmark.load("a", 2)["question"]) == list(benchmark.load("a", 2)["question"])
+    assert len(benchmark.load("a", 99)) == 3
+
+
+def test_benchmark_pipelines():
+    pipeline = compile_graph(Graph(**benchmark_graph(limit=2)))[0]
+    assert pipeline.issues == []
+    assert pipeline.benchmark == {"name": "a", "limit": 2, "k": 1}
+    code = to_python(pipeline)
+    compile(code, "export", "exec")
+    assert "evaluate_technique(" in code and "input_NL" not in code
+    missing = compile_one({"q": ("benchmark", {})})
+    assert messages(missing) == [("q", "Upload or choose a benchmark.")]
+    # a prompt preview makes no sense for a whole benchmark
+    assert compile_one({"q": ("benchmark", {"name": "a"}), "p": ("prompt_view", {})}, ["g>p"]).preview is False
+
+
+def test_benchmark_and_single_runs_are_separate(client, benchmarks):
+    assert client.post("/api/run", json={"graph": benchmark_graph(), "generate_id": "g"}).status_code == 400
+    assert client.post("/api/benchmark-runs", json={"graph": graph(), "generate_id": "g"}).status_code == 400
+    lost = client.post("/api/benchmark-runs", json={"graph": benchmark_graph(), "generate_id": "g"})
+    assert "upload it again" in lost.json()["detail"]
+    assert client.get("/api/benchmark-runs/gone").status_code == 404
+
+
+def test_evaluation_accepts_what_run_does():
+    """A pipeline must mean the same on one question and on a benchmark."""
+    from text2cypher_composer import evaluate_technique
+
+    skipped = {"input_NL", "dry_run"}
+    assert set(inspect.signature(run).parameters) - skipped <= set(inspect.signature(evaluate_technique).parameters)
+
+
+def test_excel_export_keeps_text_as_text(client):
+    import io
+
+    from openpyxl import load_workbook
+
+    rows = [{"a": "=1+1", "b": [1, 2]}, {"a": 3, "c": None}]
+    sheet = load_workbook(io.BytesIO(client.post("/api/excel", json={"rows": rows}).content)).active
+    assert [c.value for c in sheet[1]] == ["a", "b", "c"]
+    assert (sheet["A2"].value, sheet["A2"].data_type) == ("=1+1", "s")
+    assert (sheet["B2"].value, sheet["A3"].value) == ("[1, 2]", 3)
+
+
+def test_save_widgets_go_after_the_last_step():
+    nodes = {"re": ("rescue", {}), "sd": ("save_data", {})}
+    assert compile_one(nodes, ["g>re", "re>sd"]).issues == []
+    assert "sd" in [i for i, _ in messages(compile_one(nodes, ["g>re", "g>sd"]))]

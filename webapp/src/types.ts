@@ -6,7 +6,7 @@ export type Row = Record<string, unknown>;
 export interface Field {
   name: string;
   label: string;
-  kind: "text" | "textarea" | "password" | "number" | "boolean" | "select" | "multiselect" | "column" | "model" | "endpoint_model";
+  kind: "text" | "textarea" | "password" | "number" | "boolean" | "select" | "multiselect" | "column" | "model" | "endpoint_model" | "benchmark";
   default: unknown;
   options?: string[];
   placeholder?: string;
@@ -56,6 +56,7 @@ export interface Pipeline {
   generate_id: string;
   node_ids: string[];
   technique: string;
+  benchmark: { name: string; limit: number | null; k: number } | null;
   issues: { node_id: string; message: string }[];
   code: string | null;
 }
@@ -120,6 +121,37 @@ export interface Result {
   self_verification_reasoning: string | null;
 }
 
+export interface BenchmarkInfo {
+  name: string;
+  questions: number;
+}
+
+/** One evaluated question. Also has a boolean "pass@j" for every attempt. */
+export interface BenchmarkRow extends Row {
+  question: string;
+  level?: unknown;
+  coverage: number;
+  jaccard: number;
+  jaro_winkler: number;
+  levenshtein: number;
+  executed: boolean;
+  gold_rows: number;
+  gold_cypher: string;
+  gold_error: string | null;
+  generated_cypher: string;
+}
+
+export interface BenchmarkRun {
+  id: string;
+  status: "running" | "done" | "stopped" | "failed";
+  error: string | null;
+  done: number;
+  total: number;
+  seconds: number;
+  summary: { technique: string; model: string; k: number } | null;
+  rows: BenchmarkRow[];
+}
+
 /** The last run of one pipeline. `code` tells whether the pipeline has changed since. */
 export interface Run {
   code: string | null;
@@ -127,6 +159,7 @@ export interface Run {
   running: boolean;
   seconds?: number;
   result?: Result;
+  benchmark?: BenchmarkRun;
   error?: string;
 }
 
