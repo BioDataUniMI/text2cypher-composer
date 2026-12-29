@@ -58,7 +58,11 @@ local-embeddings = [
     "langchain-huggingface>=0.0.3",
 ]
 schemalink = ["schemalink-engine>=0.1"]
-test = ["pytest>=7"]
+webapp = ["fastapi>=0.110", "uvicorn>=0.23", "httpx>=0.24"]
+test = ["pytest>=7", "fastapi>=0.110", "httpx>=0.24"]
+
+[project.scripts]
+text2cypher-composer-app = "text2cypher_composer.webapp.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/BioDataUniMI/text2cypher-composer"
@@ -67,6 +71,9 @@ Issues = "https://github.com/BioDataUniMI/text2cypher-composer/issues"
 
 [tool.setuptools.packages.find]
 include = ["text2cypher_composer*"]
+
+[tool.setuptools.package-data]
+"text2cypher_composer.webapp" = ["static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

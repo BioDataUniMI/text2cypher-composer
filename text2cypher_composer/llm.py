@@ -1,3 +1,4 @@
+import re
 from typing import Union
 
 from langchain_core.runnables import Runnable
@@ -7,6 +8,14 @@ ModelLike = Union[str, Runnable]
 
 DEFAULT_MAX_TOKENS = 1024
 STOP_SEQUENCES = ["\nCypherResult:"]
+
+# OpenAI's reasoning models (o-series, gpt-5 and later, and models fine-tuned from them).
+# Their token limit also covers the hidden reasoning, so it has to be much higher than the
+# query itself needs: with 1024 a long reasoning could leave no room for the answer.
+REASONING_MAX_TOKENS = 8192
+_OPENAI_REASONING = re.compile(r"^(ft:)?(o\d|gpt-([5-9]|\d{2,})|chat-latest)")
+# The only ones among them that still accept temperature=0.
+_REASONING_WITH_TEMPERATURE = re.compile(r"^(ft:)?gpt-5\.[124](-mini|-nano)?(-\d{4}-\d{2}-\d{2})?(:|$)")
 
 
 def llm_backend_for(model: str) -> str:
@@ -27,6 +36,11 @@ def llm_backend_for(model: str) -> str:
     if model.startswith("deepseek"):
         return "deepseek"
     return "openai"
+
+
+def is_openai_reasoning_model(model: str) -> bool:
+    """Whether `model` is an OpenAI reasoning model, which rejects the `stop` parameter."""
+    return bool(_OPENAI_REASONING.match(model))
 
 
 def _build_chat_model(model: str, *, bind_generation_params: bool) -> Runnable:
@@ -62,7 +76,16 @@ def _build_chat_model(model: str, *, bind_generation_params: bool) -> Runnable:
             ) from e
         llm = ChatDeepSeek(model=model, temperature=0)
     else:
-        llm = ChatOpenAI(model_name=model, temperature=0)
+        reasoning = is_openai_reasoning_model(model)
+        if _REASONING_WITH_TEMPERATURE.match(model):
+            # "none" is these models' default, but unless it's explicit LangChain drops temperature
+            llm = ChatOpenAI(model_name=model, temperature=0, reasoning_effort="none")
+        elif reasoning:
+            llm = ChatOpenAI(model_name=model)
+        else:
+            llm = ChatOpenAI(model_name=model, temperature=0)
+        if reasoning:
+            return llm.bind(max_tokens=REASONING_MAX_TOKENS) if bind_generation_params else llm
 
     if bind_generation_params:
         return llm.bind(stop=STOP_SEQUENCES, max_tokens=DEFAULT_MAX_TOKENS)

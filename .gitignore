@@ -27,3 +27,7 @@ htmlcov/
 chroma_db/
 mock_rag_dataset/
 my_dataset/
+
+# Web app frontend
+node_modules/
+*.tsbuildinfo

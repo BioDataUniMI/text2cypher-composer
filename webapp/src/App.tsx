@@ -1,0 +1,252 @@
+import {
+  Background, Controls, ReactFlow, useEdgesState, useNodesState, useReactFlow, type Connection, type Edge,
+} from "@xyflow/react";
+import { FolderOpen, Play, Save } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from "react";
+import { compile, getCatalog, getModels, run, toGraph } from "./api";
+import {
+  addFile, canConnect, deserialize, isModified, loadSource, makeEdge, makeNode, restore, restoreFiles, restoreSource, serialize,
+  store, storeFiles, storeSource, TEMPLATE_NAMES, type Source, type Widgets,
+} from "./canvas";
+import { GitHubMark, Logo } from "./brand";
+import { Inspector } from "./Inspector";
+import { download } from "./Results";
+import type { Canvas, Catalog, Models, Pipeline, Run, WidgetNodeType } from "./types";
+import { CanvasContext, WidgetIcon, WidgetNode, type Status } from "./WidgetNode";
+
+const nodeTypes = { widget: WidgetNode };
+const DRAG_TYPE = "application/x-composer-widget";
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export default function App() {
+  const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    getCatalog().then(setCatalog, (e) => setError(message(e)));
+  }, []);
+  if (!catalog) return <p className="splash">{error ?? "Loading…"}</p>;
+  return <Editor catalog={catalog} />;
+}
+
+function Editor({ catalog }: { catalog: Catalog }) {
+  const widgets: Widgets = useMemo(() => new Map(catalog.widgets.map((w) => [w.type, w])), [catalog]);
+  const [files, setFiles] = useState(restoreFiles);
+  const [source, setSource] = useState<Source>(() => restoreSource(files));
+  const [initial] = useState(() => restore(widgets) ?? loadSource(source, files, widgets));
+  const [nodes, setNodes, onNodesChange] = useNodesState<WidgetNodeType>(initial.nodes);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(initial.edges);
+  const [pipelines, setPipelines] = useState<Pipeline[]>([]);
+  const [compiled, setCompiled] = useState("");
+  const [runs, setRuns] = useState<Record<string, Run>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [compileError, setCompileError] = useState<string | null>(null);
+  const [models, setModels] = useState<Models | null>(null);
+  useEffect(() => {
+    getModels().then(setModels, (e) => setModels({ groups: [], errors: [message(e)] }));
+  }, []);
+  const savedContent = useRef("");
+  const [wide, setWide] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const { screenToFlowPosition, fitView } = useReactFlow();
+
+  const graph = useMemo(() => toGraph({ nodes, edges }), [nodes, edges]);
+  const signature = useMemo(() => JSON.stringify(graph), [graph]);
+  useEffect(() => {
+    let current = true;
+    const timer = setTimeout(() => {
+      compile(JSON.parse(signature)).then(
+        (r) => {
+          if (!current) return;
+          setPipelines(r.pipelines);
+          setCompiled(signature);
+          setCompileError(null);
+        },
+        (e) => current && setCompileError(message(e)),
+      );
+    }, 200);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [signature]);
+  useEffect(() => {
+    const timer = setTimeout(() => store({ nodes, edges }, widgets), 400);
+    return () => clearTimeout(timer);
+  }, [nodes, edges, widgets]);
+
+  const typeOf = useCallback((id: string) => nodes.find((n) => n.id === id)?.data.type ?? "", [nodes]);
+  const isValid = useCallback((c: Connection | Edge) => c.source !== c.target && canConnect(widgets, typeOf(c.source), typeOf(c.target)), [typeOf, widgets]);
+  const connect = useCallback((c: Connection) => {
+    const output = widgets.get(typeOf(c.source))!.output!;
+    // an input takes one connection of each kind: a new one replaces the old
+    const { multiple } = widgets.get(typeOf(c.target))!;
+    const replaced = (e: Edge) => e.target === c.target && (multiple ? e.source === c.source : e.label === output);
+    setEdges((all) => [...all.filter((e) => !replaced(e)), makeEdge(c.source, c.target, output)]);
+  }, [setEdges, typeOf, widgets]);
+
+  const add = (type: string, position: { x: number; y: number }) => {
+    const node = { ...makeNode(type, position), selected: true };
+    setNodes((all) => [...all.map((n) => ({ ...n, selected: false })), node]);
+  };
+  const addAtCenter = (type: string) => {
+    const box = document.querySelector(".canvas")!.getBoundingClientRect();
+    const jitter = (nodes.length % 5) * 24;
+    add(type, screenToFlowPosition({ x: box.x + box.width / 2 + jitter, y: box.y + box.height / 2 + jitter }));
+  };
+  const drop = (e: DragEvent) => {
+    const type = e.dataTransfer.getData(DRAG_TYPE);
+    if (!widgets.has(type)) return;
+    e.preventDefault();
+    add(type, screenToFlowPosition({ x: e.clientX - 32, y: e.clientY - 32 }));
+  };
+
+  useEffect(() => storeFiles(files), [files]);
+  useEffect(() => storeSource(source), [source]);
+
+  const confirmReplace = () =>
+    serialize({ nodes, edges }, widgets) === savedContent.current ||
+    !isModified({ nodes, edges }, loadSource(source, files, widgets), widgets) ||
+    confirm(`Your changes to "${source.name}" haven't been saved. Replace it anyway?`);
+  const load = (canvas: Canvas, from: Source) => {
+    setSource(from);
+    setNodes(canvas.nodes);
+    setEdges(canvas.edges);
+    setRuns({});
+    setError(null);
+    setTimeout(() => fitView({ padding: 0.15, maxZoom: 1 }), 50);
+  };
+  const openFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const canvas = deserialize(await file.text(), widgets);
+      if (!confirmReplace()) return;
+      const name = file.name.replace(/\.json$/i, "");
+      setFiles(addFile(files, name, serialize(canvas, widgets)));
+      load(canvas, { kind: "file", name });
+    } catch (err) {
+      setError(message(err));
+    }
+  };
+
+  const choose = (value: string) => {
+    const [kind, ...name] = value.split(":");
+    const chosen = { kind, name: name.join(":") } as Source;
+    try {
+      const canvas = loadSource(chosen, files, widgets);
+      if (confirmReplace()) load(canvas, chosen);
+    } catch (err) {
+      setError(message(err));
+    }
+  };
+  const save = () => {
+    const content = serialize({ nodes, edges }, widgets);
+    savedContent.current = content;
+    download(`${source.name}.json`, content, "application/json");
+    if (source.kind === "file") setFiles(addFile(files, source.name, content));
+  };
+
+  const ready = pipelines.filter((p) => !p.issues.length);
+  const upToDate = compiled === signature;
+  const runAll = async () => {
+    setBusy(true);
+    for (const p of ready) {
+      const base = { code: p.code, nodeIds: p.node_ids };
+      const finish = (r: Partial<Run>) => setRuns((all) => ({ ...all, [p.generate_id]: { ...base, running: false, ...r } }));
+      setRuns((all) => ({ ...all, [p.generate_id]: { ...base, running: true } }));
+      await run(graph, p.generate_id).then(finish, (e) => finish({ error: message(e) }));
+    }
+    setBusy(false);
+  };
+
+  const nameKey = JSON.stringify(nodes.filter((n) => n.data.type === "generate").map((n) => [n.id, String(n.data.params.name ?? "").trim()]));
+  const captions = useMemo(() => {
+    const given = new Map<string, string>(JSON.parse(nameKey));
+    const names = pipelines.map((p) => given.get(p.generate_id) || p.technique);
+    // pipelines with the same name are numbered
+    return new Map(pipelines.map((p, i) => {
+      const twins = names.filter((n) => n === names[i]).length;
+      return [p.generate_id, twins > 1 ? `${names[i]} (${names.slice(0, i + 1).filter((n) => n === names[i]).length})` : names[i]];
+    }));
+  }, [nameKey, pipelines]);
+  const context = useMemo(() => {
+    const status = new Map<string, Status>();
+    for (const [id, r] of Object.entries(runs)) {
+      const stale = pipelines.find((p) => p.generate_id === id)?.code !== r.code;
+      const failed = r.error || (r.result && !r.result.dry_run && !r.result.executed);
+      const state: Status = r.running ? "running" : stale ? "stale" : failed ? "failed" : "done";
+      const covered = stale ? r.nodeIds : pipelines.find((p) => p.generate_id === id)!.node_ids;
+      for (const nodeId of covered) if (status.get(nodeId) !== "running") status.set(nodeId, state);
+    }
+    for (const p of pipelines) for (const i of p.issues) status.set(i.node_id, "issue");
+    return { widgets, status, captions };
+  }, [captions, pipelines, runs, widgets]);
+
+  const selected = nodes.filter((n) => n.selected);
+  const node = selected.length === 1 ? selected[0] : null;
+
+  return (
+    <CanvasContext.Provider value={context}>
+      <div className={`app ${node ? "inspecting" : ""} ${wide ? "wide" : ""}`}>
+        <header className="topbar">
+          <Logo />
+          <h1>Text2Cypher-Composer</h1>
+          <a className="github" href="https://github.com/BioDataUniMI/text2cypher-composer" target="_blank" rel="noreferrer" aria-label="GitHub repository" title="GitHub repository"><GitHubMark /></a>
+          <select aria-label="Pipeline" value={`${source.kind}:${source.name}`} onChange={(e) => choose(e.target.value)}>
+            {Object.keys(files).length > 0 && (
+              <optgroup label="Your files">
+                {Object.keys(files).reverse().map((name) => <option key={name} value={`file:${name}`}>{name}</option>)}
+              </optgroup>
+            )}
+            <optgroup label="Examples">
+              {TEMPLATE_NAMES.map((name) => <option key={name} value={`example:${name}`}>{name}</option>)}
+            </optgroup>
+          </select>
+          <button onClick={() => fileInput.current!.click()}><FolderOpen aria-hidden />Open</button>
+          <input ref={fileInput} type="file" accept=".json,application/json" hidden onChange={openFile} />
+          <button onClick={save}><Save aria-hidden />Save</button>
+          <span className="spacer" />
+          <button className="primary" disabled={busy || !upToDate || !ready.length} onClick={runAll}>
+            <Play aria-hidden />{busy ? "Running…" : ready.length > 1 ? `Run ${ready.length} pipelines` : "Run"}
+          </button>
+        </header>
+        <nav className="toolbox" aria-label="Widgets">
+          {catalog.categories.map((category) => (
+            <section key={category}>
+              <h2>{category}</h2>
+              {catalog.widgets.filter((w) => w.category === category).map((w) => (
+                <button key={w.type} title={w.description} draggable onClick={() => addAtCenter(w.type)}
+                  onDragStart={(e) => e.dataTransfer.setData(DRAG_TYPE, w.type)}>
+                  <WidgetIcon type={w.type} category={category} />{w.label}
+                </button>
+              ))}
+            </section>
+          ))}
+        </nav>
+        <main className="canvas" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
+          {(error ?? compileError) && <p className="banner" role="alert">{error ?? compileError}{error && <button className="small" onClick={() => setError(null)}>Close</button>}</p>}
+          <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
+            onConnect={connect} isValidConnection={isValid} connectionRadius={40} deleteKeyCode={["Delete", "Backspace"]}
+            fitView fitViewOptions={{ padding: 0.15, maxZoom: 1 }} minZoom={0.3}>
+            <Background />
+            <Controls showInteractive={false} />
+          </ReactFlow>
+          {!nodes.length && <p className="empty">Drag widgets here, or choose a pipeline from the list above.</p>}
+        </main>
+        {node ? (
+          <Inspector key={node.id} node={node} widget={widgets.get(node.data.type)!} catalog={catalog} models={models} pipelines={pipelines} runs={runs}
+            names={context.captions} wide={wide} onWide={setWide}
+            onChange={(params) => setNodes((all) => all.map((n) => (n.id === node.id ? { ...n, data: { ...n.data, params } } : n)))}
+            onDelete={() => {
+              setNodes((all) => all.filter((n) => n.id !== node.id));
+              setEdges((all) => all.filter((e) => e.source !== node.id && e.target !== node.id));
+            }} />
+        ) : (
+          <aside className="inspector"><p className="note">Select a widget to change its settings and see its results.</p></aside>
+        )}
+      </div>
+    </CanvasContext.Provider>
+  );
+}

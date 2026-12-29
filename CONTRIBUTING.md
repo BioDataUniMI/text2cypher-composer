@@ -92,6 +92,22 @@ Run the test suite before opening a PR:
 pytest
 ```
 
+### Working on the web app
+
+The server is Python (`text2cypher_composer/webapp/`), the interface TypeScript (`webapp/`).
+`catalog.py` lists the widgets and their settings, and the interface renders them from there;
+`compiler.py` turns a canvas into `run()` arguments. A new `run()` option usually needs only those two.
+
+```bash
+pip install -e ".[webapp,test]"
+text2cypher-composer-app --no-browser   # terminal 1
+cd webapp && npm install && npm run dev # terminal 2, reloads on every change
+npm test && npm run build               # before committing
+```
+
+`npm run build` writes to `text2cypher_composer/webapp/static/`, which is committed so that
+installing the package never needs Node: commit it along with your source changes.
+
 ### Something that doesn't fit "a new technique"
 
 Not every idea fits this shape — e.g. a new `schema_mode`, a new RAG

@@ -78,6 +78,12 @@ bringing your own `ie_engine`) needs an extra too, plus an OpenAI API key config
 pip install "text2cypher-composer[schemalink]"
 ```
 
+Using the [web app](#web-app) needs an extra (Node.js is not required):
+
+```bash
+pip install "text2cypher-composer[webapp]"
+```
+
 ## Usage
 
 ```python
@@ -565,7 +571,10 @@ variables).
 **The chat backend is pluggable via `model`.** It accepts these kinds of values:
 
 - an **OpenAI** chat model id, e.g. `"gpt-4o"`, `"gpt-4o-mini"`, or a fine-tuned `"ft:..."` id
-  — needs `OPENAI_API_KEY`;
+  — needs `OPENAI_API_KEY`. Reasoning models (`"gpt-5.5"`, `"o3"`, ...) work too, with the parameters
+  they accept: no `stop` sequence, a higher token limit (it includes the hidden reasoning), and
+  `temperature=0` only for gpt-5.1, 5.2 and 5.4. The others use their own default, so their answers can
+  vary between runs. `-pro` and `-codex` models don't support the chat endpoint and can't be used;
 - an **Anthropic** chat model id, e.g. `"claude-sonnet-5"`, `"claude-opus-4-1"` — a `"claude"`
   prefix is what selects this backend. Needs `ANTHROPIC_API_KEY` and the optional `anthropic`
   extra: `pip install "text2cypher-composer[anthropic]"`;
@@ -1120,6 +1129,45 @@ dependency:
 ```bash
 pip install "text2cypher-composer[excel]"
 ```
+
+## Web app
+
+A visual pipeline builder, inspired by [Orange](https://orangedatamining.com/): place widgets on a
+canvas, connect them, run the pipeline and inspect what each step produced.
+
+```bash
+pip install "text2cypher-composer[webapp]"   # add the rag/anthropic/... extras you need: [webapp,rag]
+text2cypher-composer-app                     # opens http://127.0.0.1:8321
+```
+
+(`--port` changes the port, `--no-browser` doesn't open the browser;
+`python -m text2cypher_composer.webapp` is equivalent.) Model API keys are read from the
+environment the app is started in; Neo4j fields left empty fall back to the `NEO4J_*` variables.
+
+- **The technique follows from the connections.** A Schema widget and a Retriever connected to
+  Generate Cypher make `"Schema+RAG"`; with neither it's `"vanilla"`. RAG judge, Rescue, Cascade,
+  Adaptive RAG and Self-verification widgets map to the `run()` options of the same name.
+- **Same results as the library.** The canvas is translated into one `run()` call per Generate
+  Cypher widget, so a pipeline can do what `run()` can, and combinations it doesn't allow are
+  flagged on the widget. "Copy as Python" gives the equivalent script.
+- **Tables and charts are automatic.** Table shows the rows, sortable and exportable as CSV. Chart
+  picks a number, bars, a line, a scatter plot or a histogram from the columns' types; type and
+  columns can also be set by hand. This happens in the browser, without any LLM call.
+- **To see just the prompt**, make Prompt the pipeline's only output: Run then stops there
+  (`dry_run`), leaving out the retry widgets. `llm_pruning` and RAG judge still call the model.
+- **The model menu** lists what your API keys give access to, fine-tuned models included.
+- **Save and Open** use JSON files. The list at the top holds the examples and the files you opened,
+  and shows the one you're working on.
+- **Several pipelines** can share a canvas, to try techniques on the same question. Connect their
+  results to a Compare widget to see side by side their rows (which are shared, which aren't, and
+  the Jaccard and coverage metrics of [`evaluate_technique`](#bulk-evaluation)), queries, charts,
+  prompt tokens and time.
+
+The app only accepts requests from your own computer, and opens Neo4j sessions in read mode, so
+generated queries that try to write are refused. A database user with read-only permissions is
+still the safest choice. Passwords are never written to saved pipelines or exported code.
+
+Bulk evaluation isn't in the app yet: use [`evaluate_technique`](#bulk-evaluation).
 
 ## Contributing
 

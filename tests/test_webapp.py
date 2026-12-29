@@ -1,0 +1,418 @@
+import inspect
+import re
+from unittest.mock import MagicMock, patch
+
+import neo4j
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from langchain_core.runnables import RunnableLambda  # noqa: E402
+
+from text2cypher_composer import Text2CypherResult, list_schema_modes, run  # noqa: E402
+from text2cypher_composer.webapp import cli, server  # noqa: E402
+from text2cypher_composer.webapp.catalog import WIDGETS  # noqa: E402
+from text2cypher_composer.webapp.compiler import Graph, compile_graph, run_options, to_python  # noqa: E402
+from text2cypher_composer.webapp.server import create_app, make_read_only, to_jsonable  # noqa: E402
+
+BASE = {
+    "q": ("question", {"text": "How many genes?"}),
+    "m": ("model", {"model": "gpt-4o"}),
+    "db": ("neo4j", {"uri": "bolt://x", "username": "u", "password": "s3cret"}),
+    "g": ("generate", {}),
+}
+BASE_EDGES = ["q>g", "m>g", "db>g"]
+SCHEMA = {"s": ("schema", {"schema_mode": "exact_match"})}
+SCHEMA_EDGES = ["db>s", "s>g"]
+RAG = {"d": ("dataset", {"root": "/data"}), "r": ("retriever", {})}
+
+
+def graph(nodes=None, edges=()):
+    return {
+        "nodes": [{"id": i, "type": t, "params": p} for i, (t, p) in {**BASE, **(nodes or {})}.items()],
+        "edges": [dict(zip(("source", "target"), e.split(">"))) for e in [*BASE_EDGES, *edges]],
+    }
+
+
+def compile_one(nodes=None, edges=()):
+    (pipeline,) = compile_graph(Graph(**graph(nodes, edges)))
+    return pipeline
+
+
+def messages(pipeline):
+    return [(i.node_id, i.message) for i in pipeline.issues]
+
+
+@pytest.mark.parametrize(
+    "nodes, edges, technique",
+    [
+        ({}, [], "vanilla"),
+        (SCHEMA, SCHEMA_EDGES, "Schema"),
+        (RAG, ["d>r", "r>g"], "RAG"),
+        ({**RAG, "r": ("retriever", {"with_output": True})}, ["d>r", "r>g"], "RAG+O"),
+        ({**RAG, **SCHEMA}, ["d>r", "r>g", *SCHEMA_EDGES], "Schema+RAG"),
+        ({**RAG, **SCHEMA, "r": ("retriever", {"with_output": True})}, ["d>r", "r>g", *SCHEMA_EDGES], "Schema+RAG+O"),
+    ],
+)
+def test_technique_follows_from_connections(nodes, edges, technique):
+    pipeline = compile_one(nodes, edges)
+    assert pipeline.issues == []
+    assert pipeline.technique == technique
+
+
+def test_retry_and_judge_options():
+    pipeline = compile_one(
+        {
+            **RAG,
+            "j": ("rag_judge", {"rag_judge_n_retrieve": 10, "rag_judge_max_keep": 3, "rag_judge_criteria": " "}),
+            "m2": ("model", {"model": "gpt-4o-mini"}),
+            "re": ("rescue", {"max_retries": 2}),
+            "v": ("verification", {}),
+            "t": ("table_view", {}),
+        },
+        ["d>r", "r>j", "m2>j", "j>g", "g>re", "re>v", "v>t"],
+    )
+    assert pipeline.issues == []
+    assert pipeline.options == {
+        "rag_judge": True, "rag_judge_n_retrieve": 10, "rag_judge_max_keep": 3, "rag_judge_model": "gpt-4o-mini",
+        "rescue_prompt": True, "max_retries": 2, "self_verification": True,
+    }
+    assert {"t", "v", "re", "j", "r", "d", "m2"} <= set(pipeline.node_ids)
+    assert run_options(pipeline) == pipeline.options
+
+
+@pytest.mark.parametrize(
+    "nodes, edges, node_id",
+    [
+        ({"c": ("cascade", {})}, ["g>c"], "c"),
+        ({**SCHEMA, "c": ("cascade", {}), "re": ("rescue", {})}, [*SCHEMA_EDGES, "g>re", "re>c"], "c"),
+        ({"a": ("adaptive_rag", {})}, ["g>a"], "a"),
+        ({"v": ("verification", {})}, ["g>v"], "v"),
+        ({"re": ("rescue", {}), "t": ("table_view", {})}, ["g>re", "g>t"], "t"),
+        ({"re": ("rescue", {}), "v": ("verification", {})}, ["g>re", "re>v", "v>re"], "re"),
+        ({**SCHEMA, "db2": ("neo4j", {})}, ["db2>s", "s>g"], "s"),
+        ({"s": ("schema", {"schema_mode": "similarity"})}, SCHEMA_EDGES, "s"),
+        ({**RAG, "j": ("rag_judge", {"rag_judge_max_keep": 9})}, ["d>r", "r>j", "j>g"], "j"),
+        ({"q": ("question", {"text": " "})}, [], "q"),
+        ({"q2": ("question", {"text": "x"})}, ["q2>g"], "g"),
+    ],
+)
+def test_invalid_pipelines_are_reported_on_the_widget(nodes, edges, node_id):
+    assert node_id in [i for i, _ in messages(compile_one(nodes, edges))]
+
+
+def test_python_export_is_valid_and_has_no_password():
+    pipeline = compile_one({**RAG, **SCHEMA, "re": ("rescue", {})}, ["d>r", "r>g", *SCHEMA_EDGES, "g>re"])
+    code = to_python(pipeline)
+    compile(code, "export", "exec")
+    assert "s3cret" not in code
+    assert "RAGDataset.from_root('/data'" in code
+
+
+def test_python_export_with_environment_database_is_valid():
+    compile(to_python(compile_one({"db": ("neo4j", {})})), "export", "exec")
+
+
+def test_catalog_is_consistent():
+    outputs = {w["output"] for w in WIDGETS}
+    for widget in WIDGETS:
+        assert set(widget["required"] + widget["optional"]) <= outputs
+        names = {f["name"] for f in widget["fields"]}
+        for f in widget["fields"]:
+            assert set(f.get("show_if", {})) <= names
+
+
+def test_driver_is_made_read_only():
+    driver = MagicMock()
+    session, execute_query = driver.session, driver.execute_query
+    make_read_only(driver)
+    driver.session(database="x", default_access_mode=neo4j.WRITE_ACCESS)
+    session.assert_called_once_with(database="x", default_access_mode=neo4j.READ_ACCESS)
+    driver.execute_query("RETURN 1")
+    execute_query.assert_called_once_with("RETURN 1", routing_=neo4j.RoutingControl.READ)
+
+
+def test_to_jsonable():
+    date = neo4j.time.Date(2024, 1, 2)
+    assert to_jsonable({"d": date, "n": float("nan"), "l": [1, (2,)]}) == {"d": "2024-01-02", "n": "nan", "l": [1, [2]]}
+
+
+@pytest.fixture
+def client(tmp_path):
+    return TestClient(create_app(static_dir=tmp_path / "none"), base_url="http://127.0.0.1:8321")
+
+
+def test_run_endpoint(client):
+    result = Text2CypherResult(
+        question="q", technique="vanilla", model="gpt-4o", cypher="RETURN 1", initial_cypher="RETURN 1",
+        prompt=[], executed=True, result=[{"n": 1}],
+    )
+    with patch("text2cypher_composer.webapp.server.connect") as connect, \
+         patch("text2cypher_composer.webapp.server.run", return_value=result) as run:
+        response = client.post("/api/run", json={"graph": graph(), "generate_id": "g"})
+    assert response.status_code == 200
+    assert response.json()["result"]["result"] == [{"n": 1}]
+    assert response.json()["result"]["row_count"] == 1
+    connect.assert_called_once_with({"uri": "bolt://x", "username": "u", "password": "s3cret"})
+    assert run.call_args.kwargs["technique"] == "vanilla"
+
+
+def test_run_endpoint_reports_errors(client):
+    with patch("text2cypher_composer.webapp.server.connect", side_effect=RuntimeError("no database")):
+        response = client.post("/api/run", json={"graph": graph(), "generate_id": "g"})
+    assert response.status_code == 502
+    assert "no database" in response.json()["detail"]
+    invalid = graph({"q": ("question", {"text": ""})})
+    assert client.post("/api/run", json={"graph": invalid, "generate_id": "g"}).status_code == 400
+
+
+def test_only_local_requests_are_accepted(client):
+    assert client.get("/api/catalog").status_code == 200
+    assert client.get("/api/catalog", headers={"Origin": "http://127.0.0.1:8321"}).status_code == 200
+    assert client.get("/api/catalog", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.get("/api/catalog", headers={"Host": "evil.example"}).status_code == 403
+
+
+def test_models_are_listed_by_provider(client, monkeypatch):
+    from text2cypher_composer.webapp import models
+
+    for name in models.PROVIDERS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(models, "_cache", {})
+    assert client.get("/api/models").json() == {"groups": [], "errors": []}
+
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+    tuned = "ft:gpt-4o-mini-2024-07-18:lab:image-search:abc"
+    ids = ["gpt-4o", "gpt-5.5", "gpt-5.5-pro", "gpt-5.5-pro-2026-04-23", "gpt-5.3-codex", "gpt-4o-mini-tts", "text-embedding-3-large", tuned, f"{tuned}:ckpt-step-10"]
+
+    def get(url, headers):
+        if "deepseek" in url:
+            raise RuntimeError("offline")
+        return {"data": [{"id": i} for i in ids]}
+
+    monkeypatch.setattr(models, "_get", get)
+    data = client.get("/api/models").json()
+    assert [g["models"] for g in data["groups"]] == [["gpt-4o", "gpt-5.5"], [tuned], [f"{tuned}:ckpt-step-10"]]
+    assert data["errors"] == ["Can't list DeepSeek's models (RuntimeError)."]
+
+
+def test_compare_connects_several_pipelines():
+    nodes = {"g2": ("generate", {"name": "Second"}), "re": ("rescue", {}), "c": ("compare", {})}
+    pipelines = compile_graph(Graph(**graph(nodes, ["q>g2", "m>g2", "db>g2", "g2>re", "g>c", "re>c"])))
+    assert [p.issues for p in pipelines] == [[], []]
+    assert all("c" in p.node_ids for p in pipelines)
+    assert "re" not in pipelines[0].node_ids
+
+
+def test_compare_endpoint(client):
+    def compare(a, b, cypher="MATCH (n) RETURN n"):
+        body = {"a": {"cypher": cypher, "rows": a}, "b": {"cypher": cypher, "rows": b}}
+        return client.post("/api/compare", json=body).json()
+
+    same = compare([{"x": 1, "y": "a"}, {"x": 2, "y": "b"}], [{"k": "b", "v": 2}, {"k": "a", "v": 1}])
+    assert (same["common"], same["only_a"], same["only_b"], same["same_order"]) == (2, [], [], False)
+    assert same["jaccard"] == same["coverage"] == same["levenshtein"] == 1.0
+
+    different = compare([{"x": 1}, {"x": 1}, {"x": 2}], [{"x": 1}, {"x": 3}])
+    assert (different["common"], different["only_a"], different["only_b"]) == (1, [1, 2], [1])
+    assert 0 < different["jaccard"] < 1
+
+    large = compare([{"x": i} for i in range(3000)], [{"x": i} for i in range(3000)])
+    assert (large["common"], large["same_order"], large["jaccard"]) == (3000, True, None)
+
+
+def test_only_a_prompt_output_makes_a_preview():
+    nodes = {"re": ("rescue", {}), "p": ("prompt_view", {}), "t": ("table_view", {})}
+    assert compile_one().preview is False
+    assert compile_one(nodes, ["g>re", "re>p", "re>t"]).preview is False
+    preview = compile_one(nodes, ["g>re", "re>p"])
+    assert preview.preview is True
+    assert run_options(preview) == {"dry_run": True}
+    assert "dry_run=True" in to_python(preview)
+
+
+class Accepted(Exception):
+    """Raised in place of connecting: `run()` connects right after validating its arguments."""
+
+
+def check_with_run(pipeline):
+    """Let the real `run()` judge a compiled pipeline's arguments, without any network call."""
+    kwargs = run_options(pipeline)
+    if pipeline.dataset is not None:
+        kwargs["dataset"] = "/data"
+    with patch("text2cypher_composer.core.resolve_database", side_effect=Accepted):
+        run(pipeline.question, RunnableLambda(str), {}, pipeline.technique, **kwargs)
+
+
+RAG_EDGES = ["d>r", "r>g"]
+PRUNED = {"s": ("schema", {"schema_mode": "exact_match"})}
+VALID = {
+    "vanilla": ({}, []),
+    "rescue": ({"re": ("rescue", {"max_retries": 3})}, ["g>re"]),
+    "rescue, verified": ({"re": ("rescue", {}), "v": ("verification", {"verification_criteria": "units"})}, ["g>re", "re>v"]),
+    "cascade": ({**PRUNED, "c": ("cascade", {"skip_narrow_schema_filter": True})}, [*SCHEMA_EDGES, "g>c"]),
+    "delta cascade, verified": (
+        {**PRUNED, "c": ("cascade", {"cascade_strategy": "delta"}), "v": ("verification", {})},
+        [*SCHEMA_EDGES, "g>c", "c>v"],
+    ),
+    "adaptive rag": ({**RAG, "a": ("adaptive_rag", {})}, [*RAG_EDGES, "g>a"]),
+    "adaptive rag, judged": ({**RAG, "j": ("rag_judge", {}), "a": ("adaptive_rag", {})}, ["d>r", "r>j", "j>g", "g>a"]),
+    "judge": (
+        {**RAG, "j": ("rag_judge", {"rag_judge_n_retrieve": 9, "rag_judge_max_keep": 2, "rag_judge_min_score": 0})},
+        ["d>r", "r>j", "j>g"],
+    ),
+    "preview of a retry": ({"re": ("rescue", {}), "p": ("prompt_view", {})}, ["g>re", "re>p"]),
+    "preview of a cascade": ({**PRUNED, "c": ("cascade", {}), "p": ("prompt_view", {})}, [*SCHEMA_EDGES, "g>c", "c>p"]),
+}
+
+
+@pytest.mark.parametrize("name", VALID)
+def test_run_accepts_what_the_app_considers_valid(name):
+    pipeline = compile_one(*VALID[name])
+    assert pipeline.issues == []
+    with pytest.raises(Accepted):
+        check_with_run(pipeline)
+
+
+@pytest.mark.parametrize("mode", list_schema_modes())
+def test_every_schema_mode_can_run(mode):
+    pipeline = compile_one({"s": ("schema", {"schema_mode": mode, "spacy_model": "en"})}, SCHEMA_EDGES)
+    assert pipeline.issues == []
+    assert (pipeline.spacy_model == "en") == (mode in ("ner_exact_match", "similarity"))
+    assert pipeline.uses_ie_engine == (mode == "ie_extraction")
+    with pytest.raises(Accepted):
+        check_with_run(pipeline)
+
+
+@pytest.mark.parametrize(
+    "nodes, edges",
+    [
+        ({**SCHEMA, "c": ("cascade", {}), "re": ("rescue", {})}, [*SCHEMA_EDGES, "g>re", "re>c"]),
+        ({"s": ("schema", {}), "c": ("cascade", {})}, [*SCHEMA_EDGES, "g>c"]),
+        ({"a": ("adaptive_rag", {})}, ["g>a"]),
+        ({"v": ("verification", {})}, ["g>v"]),
+        ({**RAG, "j": ("rag_judge", {"rag_judge_max_keep": 9})}, ["d>r", "r>j", "j>g"]),
+        ({**RAG, "j": ("rag_judge", {"rag_judge_n_retrieve": 9}), "a": ("adaptive_rag", {})}, ["d>r", "r>j", "j>g", "g>a"]),
+    ],
+)
+def test_combinations_run_rejects_are_flagged_before_running(nodes, edges):
+    pipeline = compile_one(nodes, edges)
+    assert pipeline.issues
+    with pytest.raises(ValueError):
+        check_with_run(pipeline)
+
+
+def test_widget_settings_are_run_arguments():
+    arguments = set(inspect.signature(run).parameters)
+    for widget in WIDGETS:
+        if widget["type"] in ("rag_judge", "rescue", "cascade", "verification"):
+            assert {f["name"] for f in widget["fields"]} <= arguments
+
+
+def test_blank_settings_fall_back_to_defaults():
+    pipeline = compile_one({**RAG, "d": ("dataset", {"root": " /data ", "n_results": None})}, RAG_EDGES)
+    assert pipeline.dataset == {"root": "/data", "collection_name": "my_collection"}
+    assert compile_one({"db": ("neo4j", {"uri": "", "password": ""})}).database == {}
+
+
+def test_a_password_keeps_its_spaces():
+    assert compile_one({"db": ("neo4j", {"password": " s3 "})}).database == {"password": " s3 "}
+
+
+def test_unfinished_pipelines_do_not_crash():
+    lonely = compile_graph(Graph(nodes=[{"id": "g", "type": "generate"}]))
+    assert {m for _, m in messages(lonely[0])} == {"Connect a question.", "Connect a database.", "Connect a model."}
+    assert compile_graph(Graph(nodes=[])) == []
+    dangling = graph()
+    dangling["edges"].append({"source": "gone", "target": "g"})
+    assert compile_graph(Graph(**dangling))[0].issues == []
+
+
+def test_compile_endpoint(client):
+    response = client.post("/api/compile", json=graph())
+    assert response.json()["pipelines"][0]["technique"] == "vanilla"
+    assert "s3cret" not in response.text
+    invalid = client.post("/api/compile", json=graph({"q": ("question", {})})).json()["pipelines"][0]
+    assert invalid["code"] is None and invalid["issues"][0]["node_id"] == "q"
+    assert client.post("/api/compile", json=graph({"x": ("nonsense", {})})).status_code == 400
+
+
+def test_run_endpoint_rejects_unknown_pipelines(client):
+    assert client.post("/api/run", json={"graph": graph(), "generate_id": "gone"}).status_code == 404
+
+
+def test_run_endpoint_limits_rows_and_says_so(client, monkeypatch):
+    monkeypatch.setattr(server, "MAX_ROWS", 2)
+    result = Text2CypherResult(
+        question="q", technique="vanilla", model="m", cypher="c", initial_cypher="c", prompt=[], executed=True,
+        result=[{"n": i} for i in range(5)],
+    )
+    with patch.object(server, "connect"), patch.object(server, "run", return_value=result):
+        data = client.post("/api/run", json={"graph": graph(), "generate_id": "g"}).json()["result"]
+    assert (len(data["result"]), data["row_count"]) == (2, 5)
+
+
+def test_missing_dataset_is_explained(client, tmp_path):
+    nodes = {**RAG, "d": ("dataset", {"root": str(tmp_path)})}
+    with patch.object(server, "connect") as connect:
+        response = client.post("/api/run", json={"graph": graph(nodes, RAG_EDGES), "generate_id": "g"})
+    assert "chroma_db" in response.json()["detail"]
+    connect.assert_not_called()
+
+
+def test_connections_are_read_only_and_reused(monkeypatch):
+    monkeypatch.setattr(server, "_connections", type(server._connections)())
+    with patch.object(server, "Neo4jGraph", side_effect=lambda **_: MagicMock()) as neo4j_graph, \
+         patch.object(server, "make_read_only") as read_only:
+        first = server.connect({"uri": "bolt://1"})
+        assert server.connect({"uri": "bolt://1"}) is first
+        assert neo4j_graph.call_args.kwargs["url"] == "bolt://1"
+        for i in range(2, 2 + server.MAX_CONNECTIONS):
+            server.connect({"uri": f"bolt://{i}"})
+        assert len(server._connections) == server.MAX_CONNECTIONS
+        assert server.connect({"uri": "bolt://1"}) is not first
+        assert read_only.call_count == neo4j_graph.call_count
+
+
+def test_refused_api_key_is_explained(client, monkeypatch):
+    import httpx
+
+    from text2cypher_composer.webapp import models
+
+    for name in models.PROVIDERS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    monkeypatch.setattr(models, "_cache", {})
+    refused = httpx.Response(401, request=httpx.Request("GET", "https://api.openai.com"))
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: refused)
+    response = client.get("/api/models")
+    assert response.json()["errors"] == ["Can't list OpenAI's models: the API key was refused."]
+    assert "sk-secret" not in response.text
+
+
+def test_built_interface_is_complete():
+    """The committed build must hold every file its page asks for."""
+    with TestClient(create_app(), base_url="http://127.0.0.1") as browser:
+        page = browser.get("/")
+        assert page.status_code == 200
+        files = re.findall(r'(?:src|href)="(/[^"]+)"', page.text)
+        assert any(f.endswith(".js") for f in files) and any(f.endswith(".css") for f in files)
+        for file in files:
+            assert browser.get(file).status_code == 200
+
+
+def test_command_listens_on_this_computer_only():
+    with patch("uvicorn.run") as serve, patch("webbrowser.open") as browser:
+        cli.main(["--no-browser", "--port", "9000"])
+    assert serve.call_args.kwargs["host"] == "127.0.0.1"
+    assert serve.call_args.kwargs["port"] == 9000
+    browser.assert_not_called()
+
+
+def test_command_explains_a_missing_extra():
+    with patch.dict("sys.modules", {"uvicorn": None}), pytest.raises(SystemExit, match=r"text2cypher-composer\[webapp\]"):
+        cli.main(["--no-browser"])
