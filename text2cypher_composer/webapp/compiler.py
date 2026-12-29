@@ -8,7 +8,7 @@ one pipeline.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from pydantic import BaseModel, Field
 
@@ -346,6 +346,14 @@ class _Compiler:
 def compile_graph(graph: Graph) -> List[Pipeline]:
     """Compile every pipeline on the canvas. Problems are reported in each pipeline's `issues`."""
     return _Compiler(graph).compile()
+
+
+def compile_model(node: Node) -> Tuple[ModelSpec, List[Issue]]:
+    """One model widget, on its own."""
+    if node.type not in WIDGETS_BY_TYPE or WIDGETS_BY_TYPE[node.type]["output"] != "model":
+        raise ValueError("This widget isn't a model.")
+    p = Pipeline(generate_id="")
+    return _Compiler(Graph(nodes=[node]))._model(p, node), p.issues
 
 
 def run_options(pipeline: Pipeline) -> Dict[str, Any]:

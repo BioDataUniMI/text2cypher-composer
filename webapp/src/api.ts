@@ -1,4 +1,4 @@
-import type { BenchmarkInfo, BenchmarkRun, Canvas, Catalog, Comparison, FineTuningInfo, LoRA, Models, Pipeline, Result, Row, SavedConnection, Split, Training } from "./types";
+import type { BenchmarkInfo, BenchmarkRun, Canvas, Catalog, ChatMessage, Comparison, FineTuningInfo, LoRA, Models, Params, Pipeline, Result, Row, SavedConnection, Split, Training } from "./types";
 
 async function send(path: string, body?: unknown): Promise<Response> {
   let response: Response;
@@ -68,3 +68,7 @@ export const saveConnection = (c: { uri: string; username: string; password: str
   request<SavedConnection>("/api/connection", c);
 export const testConnection = () => request<{ error: string | null }>("/api/connection/test", {});
 export const forgetConnection = () => request<SavedConnection>("/api/connection/forget", {});
+
+export const askAssistant = (
+  model: { type: string; params: Params }, messages: ChatMessage[], graph: Graph, results: { name: string; cypher: string | null; error: string | null }[],
+) => request<{ answer: string }>("/api/assistant", { model: { id: "assistant", type: model.type, params: model.params }, messages, graph, results });

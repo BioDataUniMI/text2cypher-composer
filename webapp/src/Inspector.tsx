@@ -1,6 +1,7 @@
 import { Download, Maximize2, Minimize2, Trash2 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { getEndpointModels } from "./api";
+import { apiKeyFor } from "./assistantModel";
 import { BenchmarkPicker } from "./Benchmark";
 import type { Problem } from "./canvas";
 import { columnNames, flatten } from "./chartData";
@@ -9,10 +10,6 @@ import { metricRows } from "./metrics";
 import { CopyButton, Results } from "./Results";
 import type { Catalog, Field, Models, Params, Pipeline, Run, SavedConnection, Widget, WidgetNodeType } from "./types";
 import { WidgetIcon } from "./WidgetNode";
-
-const API_KEY_FOR: [prefix: string, key: string][] = [
-  ["claude", "ANTHROPIC_API_KEY"], ["gemini", "GOOGLE_API_KEY"], ["deepseek", "DEEPSEEK_API_KEY"], ["", "OPENAI_API_KEY"],
-];
 
 function ModelSelect({ id, value, models, fallback, onChange }: { id: string; value: string; models: Models | null; fallback: string[]; onChange: (v: string) => void }) {
   const groups = models?.groups.length ? models.groups : [{ label: "Common models", models: fallback }];
@@ -170,7 +167,7 @@ export function Inspector({ node, widget, catalog, models, connection, problems,
     : {};
   const code = node.data.type === "generate" ? pipelines.find((p) => p.generate_id === node.id)?.code : null;
   const model = String(params.model ?? widget.fields[0]?.default ?? "");
-  const key = node.data.type === "model" ? API_KEY_FOR.find(([prefix]) => model.startsWith(prefix))![1] : null;
+  const key = node.data.type === "model" ? apiKeyFor(model) : null;
 
   return (
     <aside className="inspector" aria-label="Selected widget">

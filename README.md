@@ -1258,6 +1258,10 @@ the saved password.
   and shows the one you're working on.
 - **Export image**, on the canvas, saves the whole pipeline as an SVG or as a PNG at 200, 300 or 400 dpi,
   for papers and slides.
+- **Assistant.** Once a model is set on the canvas, the Assistant explains the app and your pipeline,
+  using that same model. With several models it asks which one to use, and when you add another it asks
+  whether to switch. It receives your messages, the canvas and the last queries and errors, but no
+  passwords, keys, addresses or database rows. Its requests are billed like any other.
 - **Several pipelines** can share a canvas, to try techniques on the same question. Connect their
   results to a Compare widget to see side by side their rows (which are shared, which aren't, and
   the Jaccard and coverage metrics of [`evaluate_technique`](#bulk-evaluation)), queries, charts,

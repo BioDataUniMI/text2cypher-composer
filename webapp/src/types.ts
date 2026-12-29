@@ -121,6 +121,11 @@ export interface Result {
   self_verification_reasoning: string | null;
 }
 
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
 /** The connection saved in the app. The password never reaches the page. */
 export interface SavedConnection {
   uri: string;

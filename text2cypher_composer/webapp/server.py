@@ -11,7 +11,7 @@ from collections import OrderedDict
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import urlsplit
 
 import neo4j
@@ -24,10 +24,10 @@ from pydantic import BaseModel, Field
 from ..core import run
 from ..evaluation import evaluate_technique
 from ..rag import RAGDataset
-from . import benchmark, connection, finetune
+from . import assistant, benchmark, connection, finetune
 from .catalog import CATEGORIES, WIDGETS
 from .compare import compare_results
-from .compiler import MODEL_OPTIONS, Graph, Pipeline, compile_graph, run_options, to_python
+from .compiler import MODEL_OPTIONS, Graph, Node, Pipeline, compile_graph, run_options, to_python
 from .models import PROVIDERS, list_endpoint_models, list_models, load_model, model_label
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -54,6 +54,24 @@ class Connection(BaseModel):
     password: Optional[str] = None  # None keeps the saved one
     database: str = ""
     remember: bool = True
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=50_000)
+
+
+class LastResult(BaseModel):
+    name: str
+    cypher: Optional[str] = None
+    error: Optional[str] = None
+
+
+class AssistantRequest(BaseModel):
+    model: Node
+    messages: List[ChatMessage] = Field(min_length=1)
+    graph: Graph
+    results: List[LastResult] = Field(default_factory=list)
 
 
 class Upload(BaseModel):
@@ -302,6 +320,16 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
             raise HTTPException(502, f"{type(e).__name__}: {e}") from e
         data = {**serialize_result(result), "model": model_label(pipeline.model)}
         return {"result": data, "seconds": round(time.perf_counter() - started, 2)}
+
+    @app.post("/api/assistant")
+    def ask_assistant(request: AssistantRequest) -> Dict[str, Any]:
+        messages, results = ([m.model_dump() for m in items] for items in (request.messages, request.results))
+        try:
+            return {"answer": assistant.ask(request.model, messages, request.graph, results)}
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except Exception as e:  # the provider refused, no network, missing extras...
+            raise HTTPException(502, f"{type(e).__name__}: {e}") from e
 
     @app.get("/api/benchmarks")
     def benchmarks() -> List[Dict[str, Any]]:

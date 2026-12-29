@@ -204,3 +204,27 @@ mark { background: #ffe2a8; color: inherit; border-radius: 3px; }
 
 .tutorial .skip { padding: 6px; border-color: transparent; background: none; color: var(--muted); }
 .tutorial .skip:hover { color: var(--text); text-decoration: underline; }
+
+.assistant-panel { position: fixed; z-index: 20; right: 396px; bottom: 16px; width: 380px; height: min(480px, calc(100vh - 130px)); display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px #0003; }
+.app.wide .assistant-panel, .app.finetuning .assistant-panel { right: 16px; }
+.assistant-panel header { display: flex; align-items: center; gap: 6px; }
+.assistant-panel h2 { flex: 1; font-size: 15px; }
+.chat { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.chat > * { flex: none; }
+.message { overflow-wrap: anywhere; }
+.message.user { align-self: flex-end; max-width: 85%; padding: 7px 11px; background: #e6effa; border-radius: 10px; white-space: pre-wrap; }
+.message.assistant { display: flex; flex-direction: column; gap: 6px; }
+.message ul, .message ol { margin: 0; padding-left: 20px; }
+.message pre { padding-top: 10px; }
+.message code { padding: 1px 4px; background: var(--panel); border-radius: 4px; font: 12.5px ui-monospace, monospace; }
+.starters { list-style: none; padding: 0; display: grid; gap: 6px; }
+.starters button { width: 100%; text-align: left; }
+.assistant-panel form { display: flex; gap: 6px; align-items: flex-end; }
+.assistant-panel textarea { flex: 1; resize: none; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+button.link { display: inline; padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; }
+.assistant-question { position: fixed; z-index: 25; top: 60px; right: 396px; width: 340px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--accent); border-radius: 8px; box-shadow: 0 6px 24px #0003; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
+.assistant-question h2 { font-size: 15px; }
+.assistant-question ul { list-style: none; padding: 0; display: grid; gap: 6px; max-height: 40vh; overflow-y: auto; }
+.assistant-question li button { width: 100%; text-align: left; }
+.assistant-question .actions { flex-wrap: wrap; }
+@media (max-width: 1250px) { .tutorial-button span { display: none; } }

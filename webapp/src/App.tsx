@@ -1,11 +1,12 @@
 import {
   Background, Controls, Panel, ReactFlow, useEdgesState, useNodesState, useReactFlow, type Connection, type Edge, type OnConnectEnd,
 } from "@xyflow/react";
-import { CircleHelp, FolderOpen, Play, Save, Square } from "lucide-react";
+import { CircleHelp, FolderOpen, MessageCircle, Play, Save, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import {
   benchmarkProgress, compile, getBenchmarks, getCatalog, getConnection, getModels, run as askOnce, startBenchmark, stopBenchmark, toGraph,
 } from "./api";
+import { Assistant, AssistantQuestion } from "./Assistant";
 import {
   addFile, canConnect, deserialize, explainRefusal, findProblems, groupProblems, isModified, loadSource, makeEdge, makeNode, restore, restoreFiles, restoreSource, serialize,
   store, storeFiles, storeSource, TEMPLATE_NAMES, type Source, type Widgets,
@@ -19,6 +20,7 @@ import { toPng } from "./png";
 import { download } from "./Results";
 import { saveResult } from "./save";
 import { isFirstVisit, Tutorial } from "./Tutorial";
+import { useAssistant } from "./useAssistant";
 import type { Canvas, Catalog, Models, Params, Pipeline, Run, SavedConnection, WidgetNodeType } from "./types";
 import { CanvasContext, WidgetIcon, WidgetNode, type Status } from "./WidgetNode";
 
@@ -281,6 +283,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
       return [p.generate_id, twins > 1 ? `${names[i]} (${names.slice(0, i + 1).filter((n) => n === names[i]).length})` : names[i]];
     }));
   }, [nameKey, pipelines]);
+  const assistant = useAssistant(catalog, nodes, graph, runs, captions);
   const context = useMemo(() => {
     const status = new Map<string, Status>();
     for (const [id, r] of Object.entries(runs)) {
@@ -324,8 +327,11 @@ function Editor({ catalog }: { catalog: Catalog }) {
           <button onClick={() => fileInput.current!.click()}><FolderOpen aria-hidden />Open</button>
           <input ref={fileInput} type="file" accept=".json,application/json" hidden onChange={openFile} />
           <button onClick={saveFile}><Save aria-hidden />Save</button>
+          </>}
           <span className="spacer" />
-          <button onClick={() => setTutorial(true)}><CircleHelp aria-hidden />Tutorial</button>
+          <button aria-expanded={assistant.open} onClick={() => assistant.setOpen(!assistant.open)}><MessageCircle aria-hidden />Assistant</button>
+          {page === "pipelines" && <>
+          <button className="tutorial-button" aria-label="Tutorial" title="Tutorial" onClick={() => setTutorial(true)}><CircleHelp aria-hidden /><span>Tutorial</span></button>
           <ConnectionPanel saved={connection} onChange={setConnection} />
           {busy && ready.some((p) => p.benchmark) && <button onClick={stop}><Square aria-hidden />Stop</button>}
           <button className="primary" disabled={busy || !upToDate || !ready.length} onClick={runAll}>
@@ -333,6 +339,8 @@ function Editor({ catalog }: { catalog: Catalog }) {
           </button>
           </>}
         </header>
+        {assistant.open && <Assistant {...assistant.panel} onClose={() => assistant.setOpen(false)} />}
+        {assistant.question && !tutorial && <AssistantQuestion question={assistant.question} {...assistant.answers} />}
         {tutorial && <Tutorial onClose={closeTutorial} />}
         {page === "finetuning" ? <FineTuning onUse={useTrained} /> : <>
         <nav className="toolbox" aria-label="Widgets">

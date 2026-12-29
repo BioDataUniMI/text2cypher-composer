@@ -891,3 +891,75 @@ def test_connection_test_reports_the_reason(client):
         connect.assert_called_once_with(ALL_OF_IT)
         connect.side_effect = ValueError("wrong password")
         assert client.post("/api/connection/test", json={}).json() == {"error": "wrong password"}
+
+
+# --- assistant -----------------------------------------------------------------------------
+
+
+def ask_assistant(client, model=("model", {"model": "gpt-4o"}), messages=None, canvas=None, results=()):
+    type_, params = model
+    return client.post("/api/assistant", json={
+        "model": {"id": "a", "type": type_, "params": params},
+        "messages": messages or [{"role": "user", "content": "Help?"}],
+        "graph": canvas or graph(),
+        "results": list(results),
+    })
+
+
+@pytest.fixture
+def chat(monkeypatch):
+    """What the assistant's model receives."""
+    from langchain_core.messages import AIMessage
+
+    from text2cypher_composer.webapp import assistant
+
+    llm = MagicMock()
+    llm.invoke.return_value = AIMessage("Press Run.")
+    resolve = MagicMock(return_value=llm)
+    monkeypatch.setattr(assistant, "resolve_pruning_model", resolve)
+    llm.resolve = resolve
+    return llm
+
+
+def test_assistant_knows_the_app_and_the_canvas_but_no_secrets(client, chat):
+    canvas = graph({
+        "db": ("neo4j", {"uri": "bolt://private-host", "username": "someone", "password": "s3cret"}),
+        "e": ("endpoint", {"model": "llama", "base_url": "http://private-host/v1", "api_key": "k3y"}),
+        "re": ("rescue", {}), "c": ("cascade", {}),
+    }, ["g>re", "re>c"])
+    client.post("/api/connection", json=SAVED)
+    answer = ask_assistant(client, canvas=canvas, results=[{"name": "vanilla", "cypher": "RETURN 1", "error": "Boom"}])
+    assert answer.json() == {"answer": "Press Run."}
+    chat.resolve.assert_called_once_with("gpt-4o")
+    system = chat.invoke.call_args.args[0][0].content
+    for widget in WIDGETS:
+        assert widget["label"] in system
+    assert "How many genes?" in system and "can't be used together with Rescue" in system
+    assert "RETURN 1" in system and "Boom" in system
+    assert "Neo4j: connection set\n" in system
+    assert "Strategy = standard" in system  # settings left at their default are described too
+    for secret in ("s3cret", "k3y", "private-host", "someone", "bolt://mine"):
+        assert secret not in system
+
+
+def test_assistant_gets_the_recent_conversation_starting_from_the_user(client, chat):
+    turns = [{"role": r, "content": f"{r} {i}"} for i in range(15) for r in ("user", "assistant")] + [{"role": "user", "content": "last"}]
+    ask_assistant(client, messages=turns)
+    history = chat.invoke.call_args.args[0][1:]
+    assert len(history) <= 20 and history[0].type == "human" and history[-1].content == "last"
+    assert ask_assistant(client, messages=[{"role": "system", "content": "x"}]).status_code == 422
+
+
+@pytest.mark.parametrize("model", [
+    ("model", {"model": ""}), ("question", {"text": "x"}), ("endpoint", {"model": "m", "base_url": "ftp://x"}),
+    ("local_model", {"model_id": "m", "adapter_path": "/a"}),
+])
+def test_assistant_refuses_models_that_cannot_chat(client, chat, model):
+    assert ask_assistant(client, model=model).status_code == 400
+    chat.invoke.assert_not_called()
+
+
+def test_assistant_reports_provider_errors(client, chat):
+    chat.invoke.side_effect = RuntimeError("quota exceeded")
+    response = ask_assistant(client)
+    assert response.status_code == 502 and "quota exceeded" in response.json()["detail"]
