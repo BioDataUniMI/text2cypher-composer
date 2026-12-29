@@ -44,6 +44,15 @@ DEFAULT_BASE_MODEL = "meta-llama/Llama-3.1-8B"
 DEFAULT_TARGET_MODULES = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 
 
+def mps_supports_bf16(torch: Any) -> bool:
+    """Whether a Mac's GPU can hold a BF16 model: the ones in Intel Macs can't."""
+    try:
+        torch.zeros(1, dtype=torch.bfloat16, device="mps")
+        return True
+    except (TypeError, RuntimeError):
+        return False
+
+
 @dataclass
 class LoRATrainingConfig:
     """LoRA fine-tuning hyperparameters — defaults match the miRNAKG notebook's settings."""
@@ -61,7 +70,7 @@ class LoRATrainingConfig:
     per_device_train_batch_size: int = 2
     gradient_accumulation_steps: int = 8
     learning_rate: float = 2e-4
-    logging_dir: str = "./logs"
+    logging_dir: str = "./logs"  # unused: nothing is reported there, and transformers 5 has no such argument
     logging_steps: int = 10
     save_steps: int = 200
     save_total_limit: int = 2
@@ -99,6 +108,7 @@ def finetune_lora(
     config: Optional[LoRATrainingConfig] = None,
     question_col: str = "question",
     cypher_col: str = "cypher",
+    callbacks: Optional[List[Any]] = None,
 ) -> LoRAFinetuneResult:
     """LoRA-finetune `config.base_model` on `df`'s question/Cypher pairs, saving the adapter to disk.
 
@@ -107,6 +117,10 @@ def finetune_lora(
     causal-LM loss (prompt tokens excluded, only the Cypher completion is
     trained on). The resulting adapter is written to `config.output_dir` —
     load it back with `load_finetuned_model`.
+
+    `callbacks`: `transformers.TrainerCallback`s, e.g. to follow the training's progress.
+    Without a GPU it runs on the CPU, which is only practical for very small models and needs
+    `load_in_4bit=False`.
     """
     try:
         import torch
@@ -124,22 +138,22 @@ def finetune_lora(
         raise ImportError(
             "finetune_lora requires the optional fine-tuning dependencies "
             "(torch, transformers, peft, datasets). Install them with "
-            '`pip install "text2cypher-composer[finetune]"`.'
+            '`pip install "text2cypher-composer[finetune]"`. '
+            f"The error was: {e}"
         ) from e
 
     config = config or LoRATrainingConfig()
 
-    tokenizer = AutoTokenizer.from_pretrained(config.base_model, token=True)
+    tokenizer = AutoTokenizer.from_pretrained(config.base_model)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
     quantization_config = BitsAndBytesConfig(load_in_4bit=True) if config.load_in_4bit else None
     model = AutoModelForCausalLM.from_pretrained(
         config.base_model,
-        device_map="auto",
+        device_map="auto" if torch.cuda.is_available() else "cpu",
         quantization_config=quantization_config,
         torch_dtype=torch.bfloat16,
-        token=True,
     )
 
     lora_config = LoraConfig(
@@ -176,7 +190,7 @@ def finetune_lora(
         learning_rate=config.learning_rate,
         fp16=False,
         bf16=True,
-        logging_dir=config.logging_dir,
+        use_cpu=not torch.cuda.is_available(),
         logging_steps=config.logging_steps,
         save_strategy="steps",
         save_steps=config.save_steps,
@@ -191,6 +205,7 @@ def finetune_lora(
         train_dataset=tokenized_dataset,
         processing_class=tokenizer,
         data_collator=default_data_collator,
+        callbacks=callbacks,
     )
     train_output = trainer.train()
 
@@ -231,12 +246,14 @@ def load_finetuned_model(
         raise ImportError(
             "load_finetuned_model requires the optional fine-tuning dependencies "
             "(torch, transformers, peft, langchain_huggingface). Install them with "
-            '`pip install "text2cypher-composer[finetune]"`.'
+            '`pip install "text2cypher-composer[finetune]"`. '
+            f"The error was: {e}"
         ) from e
 
     quantization_config = BitsAndBytesConfig(load_in_4bit=True) if load_in_4bit else None
+    on_cpu = not torch.cuda.is_available() and torch.backends.mps.is_available() and not mps_supports_bf16(torch)
     base = AutoModelForCausalLM.from_pretrained(
-        base_model, device_map="auto", quantization_config=quantization_config, torch_dtype=torch.bfloat16
+        base_model, device_map="cpu" if on_cpu else "auto", quantization_config=quantization_config, torch_dtype=torch.bfloat16
     )
     tokenizer = AutoTokenizer.from_pretrained(adapter_path)
     model = PeftModel.from_pretrained(base, adapter_path)
@@ -249,5 +266,6 @@ def load_finetuned_model(
         temperature=temperature,
         top_p=top_p,
         do_sample=do_sample,
+        return_full_text=False,  # the answer only, not the prompt again
     )
     return HuggingFacePipeline(pipeline=hf_pipe)

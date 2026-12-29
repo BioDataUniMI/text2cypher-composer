@@ -29,6 +29,8 @@ from langchain_core.messages import BaseMessage
 from langchain_core.prompt_values import PromptValue
 from langchain_core.runnables import Runnable
 
+from .finetuning import mps_supports_bf16
+
 PROMPT_FORMATS = ("auto", "chat", "plain")
 
 _ROLES = {"human": "user", "ai": "assistant", "system": "system"}
@@ -260,7 +262,10 @@ def load_local_model(
     _resolve_prompt_format(tokenizer, prompt_format)  # fail before loading the weights
 
     if device is None:
-        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        if torch.cuda.is_available():
+            device = "cuda"
+        else:
+            device = "mps" if torch.backends.mps.is_available() and mps_supports_bf16(torch) else "cpu"
     model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=torch.bfloat16, **source).to(device)
     if adapter_path is not None:
         from peft import PeftModel

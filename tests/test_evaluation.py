@@ -498,3 +498,29 @@ def test_evaluate_technique_requires_cypher_column():
 
     with pytest.raises(ValueError, match="cypher"):
         evaluate_technique(df, model="gpt-4o-mini", database={}, technique="vanilla")
+
+
+def test_evaluate_technique_forwards_rag_judge_and_reports_progress():
+    df = pd.DataFrame([{"question": f"q{i}", "cypher": "MATCH (n) RETURN n"} for i in range(3)])
+    seen = []
+    with patch("text2cypher_composer.evaluation.resolve_database", return_value=MagicMock()), \
+         patch("text2cypher_composer.evaluation.execute_cypher", return_value=[{"c": 42}]), \
+         patch("text2cypher_composer.evaluation.run", return_value=_fake_result()) as fake_run:
+        report = evaluate_technique(
+            df, "gpt-4o", {}, "RAG", dataset="d", rag_judge=True, rag_judge_max_keep=2, on_question=seen.append
+        )
+    assert fake_run.call_args.kwargs["rag_judge"] is True
+    assert fake_run.call_args.kwargs["rag_judge_max_keep"] == 2
+    assert seen == report.details
+
+
+def test_evaluate_technique_reports_a_failing_gold_query():
+    from text2cypher_composer.cypher_utils import CypherExecutionError
+
+    df = pd.DataFrame([{"question": "q", "cypher": "BROKEN"}])
+    with patch("text2cypher_composer.evaluation.resolve_database", return_value=MagicMock()), \
+         patch("text2cypher_composer.evaluation.execute_cypher", side_effect=CypherExecutionError("Syntax", "bad")), \
+         patch("text2cypher_composer.evaluation.run", return_value=_fake_result()):
+        report = evaluate_technique(df, "gpt-4o", {}, "vanilla")
+    assert report.details[0].gold_error == "Syntax: bad"
+    assert report.to_dataframe()["gold_error"][0] == "Syntax: bad"

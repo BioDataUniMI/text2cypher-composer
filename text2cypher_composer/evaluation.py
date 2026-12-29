@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Union
 
 import pandas as pd
 
@@ -35,7 +35,9 @@ class QuestionEvaluation:
     `coverage == 1.0`; `pass_at(j)` folds `passes[:j]` into "at least one of
     the first j attempts passed". `extra` is any `df` columns other than
     "question"/"cypher" (e.g. bio2C's "ID"/"level"), carried through unchanged
-    for traceability in `to_dataframe()`. `rescued`/`rescue_attempts`/
+    for traceability in `to_dataframe()`. `gold_error` is the native Neo4j
+    error if the gold query itself failed: `gold_data` is then empty, so the
+    metrics say nothing about the generated query. `rescued`/`rescue_attempts`/
     `rescue_error_messages`/`rescue_prompts`/`rescue_prompt_tokens`/
     `execution_error`/`execution_warnings`/`prompt_tokens` proxy the first
     attempt's (see `Text2CypherResult`) — the `rescue_*` ones are only
@@ -66,6 +68,7 @@ class QuestionEvaluation:
     coverage: float
     passes: List[bool]
     extra: Dict[str, Any] = field(default_factory=dict)
+    gold_error: Optional[str] = None
 
     def pass_at(self, j: int) -> bool:
         return any(self.passes[:j])
@@ -220,6 +223,7 @@ class EvaluationReport:
             row["prompt"] = first.prompt
             row["prompt_tokens"] = first.prompt_tokens
             row["gold_data"] = d.gold_data
+            row["gold_error"] = d.gold_error
             row["predicted_data"] = predicted_data
             row["execution_error"] = first.execution_error
             row["execution_warnings"] = first.execution_warnings
@@ -244,6 +248,28 @@ class EvaluationReport:
         return pd.DataFrame(rows)
 
 
+def summarize_evaluations(
+    details: List[QuestionEvaluation], technique: str, model: str, k: int
+) -> EvaluationSummary:
+    """Average `details`, which may be only some of a gold set's questions."""
+    n = len(details)
+
+    def _mean(xs: List[float]) -> float:
+        return sum(xs) / n if n else 0.0
+
+    return EvaluationSummary(
+        technique=technique,
+        model=model,
+        n_questions=n,
+        k=k,
+        mean_jaro_winkler=_mean([d.jaro_winkler for d in details]),
+        mean_levenshtein=_mean([d.levenshtein for d in details]),
+        mean_jaccard=_mean([d.jaccard for d in details]),
+        mean_coverage=_mean([d.coverage for d in details]),
+        pass_at_k={j: _mean([1.0 if d.pass_at(j) else 0.0 for d in details]) for j in range(1, k + 1)},
+    )
+
+
 def evaluate_technique(
     df: pd.DataFrame,
     model: ModelLike,
@@ -266,6 +292,17 @@ def evaluate_technique(
     skip_narrow_schema_filter: bool = False,
     cascade_strategy: CascadeStrategyLike = CascadeStrategy.STANDARD,
     adaptive_rag: bool = False,
+    rag_judge: bool = False,
+    rag_judge_model: Optional[ModelLike] = None,
+    rag_judge_rerank: bool = True,
+    rag_judge_filter: Optional[bool] = None,
+    rag_judge_min_score: Optional[int] = None,
+    rag_judge_min_keep: int = 0,
+    rag_judge_n_retrieve: Optional[int] = None,
+    rag_judge_max_keep: Optional[int] = None,
+    rag_judge_criteria: Optional[str] = None,
+    rag_judge_method: str = "json_schema",
+    on_question: Optional[Callable[[QuestionEvaluation], None]] = None,
 ) -> EvaluationReport:
     """Evaluate `technique` in bulk over a gold (question, cypher) test set.
 
@@ -348,6 +385,12 @@ def evaluate_technique(
             `.adaptive_rag_attempts`/`.adaptive_rag_prompts`/
             `.adaptive_rag_prompt_tokens` (and the matching `to_dataframe()`
             columns) are its `cascade_mode_*` siblings above.
+        rag_judge and the `rag_judge_*` options: forwarded to `run()` for
+            every attempt — an LLM scores the retrieved examples, then
+            reorders and filters them. See `run()`.
+        on_question: called with each `QuestionEvaluation` as soon as it's
+            ready, to follow a long evaluation. An exception it raises ends
+            the evaluation and reaches the caller.
 
     Returns:
         An EvaluationReport: a dataset-level `summary` (mean metrics plus
@@ -367,10 +410,12 @@ def evaluate_technique(
         question = str(row["question"])
         gold_cypher = normalize_generated_cypher(str(row["cypher"]))
 
+        gold_error: Optional[str] = None
         try:
             gold_data = execute_cypher(graph, gold_cypher)
-        except CypherExecutionError:
+        except CypherExecutionError as e:
             gold_data = []
+            gold_error = f"{e.code}: {e.message}"
 
         attempts: List[Text2CypherResult] = []
         attempt_coverages: List[float] = []
@@ -396,6 +441,16 @@ def evaluate_technique(
                 skip_narrow_schema_filter=skip_narrow_schema_filter,
                 cascade_strategy=cascade_strategy,
                 adaptive_rag=adaptive_rag,
+                rag_judge=rag_judge,
+                rag_judge_model=rag_judge_model,
+                rag_judge_rerank=rag_judge_rerank,
+                rag_judge_filter=rag_judge_filter,
+                rag_judge_min_score=rag_judge_min_score,
+                rag_judge_min_keep=rag_judge_min_keep,
+                rag_judge_n_retrieve=rag_judge_n_retrieve,
+                rag_judge_max_keep=rag_judge_max_keep,
+                rag_judge_criteria=rag_judge_criteria,
+                rag_judge_method=rag_judge_method,
             )
             attempts.append(result)
             pred_data = result.result if result.executed else []
@@ -416,27 +471,14 @@ def evaluate_technique(
                 coverage=attempt_coverages[0],
                 passes=[c >= 1.0 for c in attempt_coverages],
                 extra={c: row[c] for c in extra_cols},
+                gold_error=gold_error,
             )
         )
+        if on_question is not None:
+            on_question(details[-1])
 
-    n = len(details)
-
-    def _mean(xs: List[float]) -> float:
-        return sum(xs) / n if n else 0.0
-
-    summary = EvaluationSummary(
-        technique=str(technique),
-        model=model if isinstance(model, str) else type(model).__name__,
-        n_questions=n,
-        k=k,
-        mean_jaro_winkler=_mean([d.jaro_winkler for d in details]),
-        mean_levenshtein=_mean([d.levenshtein for d in details]),
-        mean_jaccard=_mean([d.jaccard for d in details]),
-        mean_coverage=_mean([d.coverage for d in details]),
-        pass_at_k={j: _mean([1.0 if d.pass_at(j) else 0.0 for d in details]) for j in range(1, k + 1)},
-    )
-
-    return EvaluationReport(summary=summary, details=details)
+    model_name = model if isinstance(model, str) else type(model).__name__
+    return EvaluationReport(summary=summarize_evaluations(details, str(technique), model_name, k), details=details)
 
 
 _UNSAFE_FILENAME_CHARS = re.compile(r"[\\/:]")

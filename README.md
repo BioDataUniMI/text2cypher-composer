@@ -78,6 +78,12 @@ bringing your own `ie_engine`) needs an extra too, plus an OpenAI API key config
 pip install "text2cypher-composer[schemalink]"
 ```
 
+Using the [web app](#web-app) needs an extra (Node.js is not required):
+
+```bash
+pip install "text2cypher-composer[webapp]"
+```
+
 ## Usage
 
 ```python
@@ -565,7 +571,10 @@ variables).
 **The chat backend is pluggable via `model`.** It accepts these kinds of values:
 
 - an **OpenAI** chat model id, e.g. `"gpt-4o"`, `"gpt-4o-mini"`, or a fine-tuned `"ft:..."` id
-  — needs `OPENAI_API_KEY`;
+  — needs `OPENAI_API_KEY`. Reasoning models (`"gpt-5.5"`, `"o3"`, ...) work too, with the parameters
+  they accept: no `stop` sequence, a higher token limit (it includes the hidden reasoning), and
+  `temperature=0` only for gpt-5.1, 5.2 and 5.4. The others use their own default, so their answers can
+  vary between runs. `-pro` and `-codex` models don't support the chat endpoint and can't be used;
 - an **Anthropic** chat model id, e.g. `"claude-sonnet-5"`, `"claude-opus-4-1"` — a `"claude"`
   prefix is what selects this backend. Needs `ANTHROPIC_API_KEY` and the optional `anthropic`
   extra: `pip install "text2cypher-composer[anthropic]"`;
@@ -575,6 +584,8 @@ variables).
 - a **DeepSeek** chat model id, e.g. `"deepseek-chat"`, `"deepseek-reasoner"` — a `"deepseek"`
   prefix selects this backend. Needs `DEEPSEEK_API_KEY` and the optional `deepseek` extra:
   `pip install "text2cypher-composer[deepseek]"`;
+- a model behind an **OpenAI-compatible endpoint** (Ollama, LM Studio, vLLM, llama.cpp, a gateway):
+  build it with `load_endpoint_model`, see below;
 - or any other LangChain-compatible chat model / `Runnable` — e.g. a `HuggingFacePipeline`
   wrapping a local checkpoint (Llama, Mistral, Qwen, ..., base or fine-tuned via PEFT — see
   "Fine-tuning your own model" below), or a chat model from any other provider you've already
@@ -584,6 +595,21 @@ variables).
 None of these prefixes overlap (`"gpt-"`/`"o1"`/`"ft:..."` vs. `"claude-"` vs. `"gemini-"` vs.
 `"deepseek-"`), so a plain model id string is always resolved unambiguously — see
 `llm_backend_for` if you want the exact rule.
+
+**Endpoints.** `load_endpoint_model` connects to any server that speaks OpenAI's API:
+
+```python
+from text2cypher_composer import load_endpoint_model
+
+model = load_endpoint_model("llama3.1", "http://localhost:11434/v1")            # Ollama
+model = load_endpoint_model("my-model", "https://host/v1", api_key="...", max_tokens=2048)
+
+result = run(input_NL="...", model=model, database={}, technique="Schema")
+```
+
+Your `OPENAI_API_KEY` is never sent to these servers: pass `api_key` if they need one. Any `<think>`
+block is removed from the answer. Structured output (`llm_pruning`, `self_verification`, the default
+`rag_judge` method) works if both the server and the model support it.
 
 **Local models: the prompt format is detected automatically.** `load_local_model` loads a Hugging
 Face model and checks whether its tokenizer has a chat template (needs the `finetune` extra):
@@ -931,9 +957,8 @@ train_df, test_df = split_finetune_dataset(df, test_frac=0.10, random_state=42)
 ```
 
 **2. Export it.** `write_local_finetune_dataset` writes the format `finetune_lora` reads back in;
-`build_gpt_finetune_jsonl` writes a chat-format `.jsonl` ready to upload to
-[OpenAI's fine-tuning GUI](https://platform.openai.com/finetune) — one `{"messages": [...]}` line
-per example, with an optional system message:
+`build_gpt_finetune_jsonl` writes a chat-format `.jsonl`, one `{"messages": [...]}` line per example
+with an optional system message, for hosted fine-tuning services that take OpenAI's format:
 
 ```python
 from text2cypher_composer import write_local_finetune_dataset, build_gpt_finetune_jsonl
@@ -942,8 +967,10 @@ write_local_finetune_dataset(train_df, "FTdataset_local.json")
 build_gpt_finetune_jsonl(train_df, "FTdataset_GPTviaGUI.jsonl")
 ```
 
-The resulting `ft:...` model id from the GPT GUI plugs straight into `run(model="ft:...")`, like
-any other OpenAI model id.
+**OpenAI's own fine-tuning has [closed](https://developers.openai.com/api/docs/deprecations)**: since
+15 December 2026 no new jobs can be created. Existing `ft:...` models still work with
+`run(model="ft:...")` until their base model is shut down: 14 January 2027 for those based on GPT-4o,
+GPT-4o mini, GPT-4.1 and GPT-4.1 mini.
 
 **3. Or LoRA-finetune a local model yourself**, e.g. LLaMA — `finetune_lora` needs the optional
 `finetune` extra (`pip install "text2cypher-composer[finetune]"`: torch, transformers, peft,
@@ -973,6 +1000,8 @@ result = run(
 
 `LoRATrainingConfig` defaults match the notebook (4-bit-quantized `meta-llama/Llama-3.1-8B`,
 LoRA rank 16 on the attention/MLP projections, 3 epochs) — override any field to change them.
+`finetune_lora(..., callbacks=[...])` takes `transformers.TrainerCallback`s, to follow a training's
+progress.
 `load_finetuned_model` (or a `HuggingFacePipeline` you build yourself, fine-tuned or not) works
 the same "bring your own `Runnable`" way `model` already supports for any non-OpenAI chat model.
 
@@ -1106,10 +1135,19 @@ argument `run()` takes — same names, same defaults:
 - `rescue_prompt`/`max_retries` (default `False`/`1`), `cache_schema` (default `True`), and
   `self_verification`/`verification_model`/`verification_criteria` (default `False`/`None`/`None`,
   requires `rescue_prompt=True`).
+- `rag_judge` and every `rag_judge_*` option (see `rag_judge` above).
 - `cascade_mode`/`skip_narrow_schema_filter`/`cascade_strategy` (default `False`/`False`/
   `"standard"`) and `adaptive_rag` (default `False`) — the two retry-from-scratch strategies (see
   `cascade_mode` and `adaptive_rag` above); mutually exclusive with each other and with
   `rescue_prompt`, same as `run()` enforces.
+
+**Check the ground truth too.** When a gold query fails or returns no rows, a generated query that also
+fails or returns nothing scores 1.0. The `gold_error` column holds the error of a gold query that
+failed (`None` otherwise), and `gold_data` its rows.
+
+`on_question=` takes a function called with each question's evaluation as soon as it's ready, to show
+progress or keep partial results; `summarize_evaluations(details, technique, model, k)` computes the
+summary of any list of them.
 
 Besides the metric/pass@j columns, `report.to_dataframe()` also carries, per question: any
 columns `gold_df` had beyond `question`/`cypher` (e.g. *bio2C*'s `"ID"`/`"level"`, if you built
@@ -1156,6 +1194,65 @@ dependency:
 pip install "text2cypher-composer[excel]"
 ```
 
+## Web app
+
+A visual pipeline builder, inspired by [Orange](https://orangedatamining.com/): place widgets on a
+canvas, connect them, run the pipeline and inspect what each step produced.
+
+```bash
+pip install "text2cypher-composer[webapp]"   # add the rag/anthropic/... extras you need: [webapp,rag]
+text2cypher-composer-app                     # opens http://127.0.0.1:8321
+```
+
+(`--port` changes the port, `--no-browser` doesn't open the browser;
+`python -m text2cypher_composer.webapp` is equivalent.) Model API keys are read from the
+environment the app is started in; Neo4j fields left empty fall back to the `NEO4J_*` variables.
+
+- **The technique follows from the connections.** A Schema widget and a Retriever connected to
+  Generate Cypher make `"Schema+RAG"`; with neither it's `"vanilla"`. RAG judge, Rescue, Cascade,
+  Adaptive RAG and Self-verification widgets map to the `run()` options of the same name.
+- **Same results as the library.** The canvas is translated into one `run()` call per Generate
+  Cypher widget, so a pipeline can do what `run()` can, and combinations it doesn't allow are
+  flagged on the widget. "Copy as Python" gives the equivalent script.
+- **Tables and charts are automatic.** Table shows the rows, sortable and exportable as CSV. Chart
+  picks a number, bars, a line, a scatter plot or a histogram from the columns' types; type and
+  columns can also be set by hand. This happens in the browser, without any LLM call.
+- **To see just the prompt**, make Prompt the pipeline's only output: Run then stops there
+  (`dry_run`), leaving out the retry widgets. `llm_pruning` and RAG judge still call the model.
+- **The model menu** lists what your API keys give access to, fine-tuned models included.
+- **Other models.** Model endpoint connects to an OpenAI-compatible server (Ollama, LM Studio, vLLM,
+  llama.cpp, a gateway). Local model loads a Hugging Face model, with an optional LoRA adapter, on the
+  computer running the app; it needs the `finetune` extra and, for most models, an NVIDIA GPU.
+- **Benchmarks.** Use a Benchmark widget in place of Question to run a pipeline on a whole set of
+  questions with their ground truth, uploaded as JSON, JSONL or CSV with a `question` and a `cypher`
+  column. With several files, each one is a level. Benchmark metrics shows pass@k, coverage, Jaccard,
+  Jaro-Winkler and Levenshtein, overall and by level, computed by
+  [`evaluate_technique`](#bulk-evaluation), and points out ground truths that fail or return nothing.
+  Table lists every question; Compare shows which questions only one pipeline gets right. You can
+  limit the run to a random sample, always the same one, and stop it keeping the results so far.
+- **Fine-tuning.** The Fine-tuning page trains a LoRA adapter with [`finetune_lora`](#fine-tuning-your-own-model)
+  on uploaded questions and queries. It keeps a part of every level for testing, shows progress and
+  loss, and adds the trained model to the canvas. The test part becomes a benchmark: training
+  examples sharing a question or a query with it are left out. Trainings go on when the app is closed.
+  It needs the `finetune` extra and, realistically, an NVIDIA GPU. To use a server's GPU, start the app there with
+  `--no-browser`, run `ssh -L 8321:127.0.0.1:8321 user@server` on your computer and open
+  `http://127.0.0.1:8321`. The training examples can also be downloaded in chat format, for hosted
+  services.
+- **Saving results.** Save data (CSV, Excel, JSON), Save chart (PNG, SVG) and Save run (a JSON file with
+  the result, the pipeline and its Python code) download files on request or after every run.
+- **Save and Open** at the top store the pipeline itself, as a JSON file. The list at the top holds the examples and the files you opened,
+  and shows the one you're working on.
+- **Several pipelines** can share a canvas, to try techniques on the same question. Connect their
+  results to a Compare widget to see side by side their rows (which are shared, which aren't, and
+  the Jaccard and coverage metrics of [`evaluate_technique`](#bulk-evaluation)), queries, charts,
+  prompt tokens and time.
+
+The app only accepts requests from your own computer, and opens Neo4j sessions in read mode, so
+generated queries that try to write are refused. A database user with read-only permissions is
+still the safest choice. Passwords are never written to saved pipelines or exported code. Uploaded
+benchmarks and trained models are kept in `~/.text2cypher-composer` (`TEXT2CYPHER_COMPOSER_HOME`
+changes the folder).
+
 ## Contributing
 
 This library **composes** a fixed set of techniques behind `run()` — adding a new one (a new
@@ -1163,3 +1260,12 @@ prompt template, plugged into the same schema/RAG/validation/rescue machinery ev
 technique shares) is the most natural contribution. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for the step-by-step guide, including how to propose it and
 open a pull request if you don't already have push access to this repository.
+
+## Acknowledgements
+
+The web app's visual interface is inspired by [Orange Data Mining](https://orangedatamining.com/),
+developed by the Bioinformatics Lab at the University of Ljubljana, Slovenia, with the open source
+community. It doesn't use Orange's code.
+
+> Demšar et al. (2013). Orange: Data Mining Toolbox in Python. *Journal of Machine Learning
+> Research*, 14, 2349–2353.
