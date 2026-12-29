@@ -124,6 +124,29 @@ export interface Result {
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  changes?: Change[];
+  applied?: boolean;
+}
+
+/** A setting the assistant proposes to change. */
+export interface Change {
+  node_id: string;
+  field: string;
+  value: unknown;
+  before: unknown;
+  widget: string;
+  setting: string;
+}
+
+/** What the assistant is told about a pipeline's last run. */
+export interface LastResult {
+  name: string;
+  cypher: string | null;
+  error: string | null;
+  rows: number | null;
+  prompt_tokens: number | null;
+  metrics: Record<string, number>;
+  stale: boolean;
 }
 
 /** The connection saved in the app. The password never reaches the page. */

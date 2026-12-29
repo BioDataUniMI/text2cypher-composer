@@ -1,11 +1,18 @@
-"""The assistant that explains the app, answering with one of the models on the canvas."""
+"""The assistant: it explains the app, gives advice on the user's pipeline and proposes changes to its settings.
+
+It answers with one of the models on the canvas. It can't change anything by itself: the changes it
+proposes are checked against the catalog here, and applied by the user.
+"""
 
 from __future__ import annotations
 
+import json
 import os
-from typing import Any, Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from pydantic import BaseModel, Field
 
 from ..llm import resolve_pruning_model
 from ..local_models import LocalModel
@@ -22,8 +29,8 @@ HIDDEN_FIELDS = {"uri", "username", "database", "base_url", "root", "adapter_pat
 
 GUIDE = """You are the assistant inside Text2Cypher-Composer, a visual app for building and testing pipelines \
 that translate natural-language questions into Cypher queries for a Neo4j database.
-Explain how the app works, help the user fix or improve the pipeline on their canvas, and explain Text2Cypher concepts \
-and results.
+Explain how the app works, and act as a consultant on the pipeline on the user's canvas: find what is wrong, give advice, \
+and propose concrete solutions with their reasons and drawbacks.
 
 Rules:
 - Answer in the language of the user's last message. Keep the names of widgets and buttons in English, as in the app.
@@ -32,7 +39,10 @@ Rules:
 settings or buttons.
 - Before suggesting a change, check everything the widgets involved need against the canvas and their current settings, \
 and mention every change required, including which connections to move.
-- You can't see the database or its rows, and you can't change the canvas: tell the user what to do.
+- You can't see the database or its rows. You can't change the canvas: tell the user what to do, or propose changes to \
+settings as described at the end.
+- When giving advice, start from the canvas and the last results, not from generic tips. Give at most three options, the most \
+promising and cheapest first. Say what each could improve and what it costs, and never promise it will work.
 - Questions about the app, its settings and metrics (such as pass@3), pipelines, language models, Cypher, Neo4j or graphs are \
 all in scope: answer them. If the app has no such feature, say so. Only for requests clearly about something else, such as \
 writing a poem, say briefly that you can't help with it here.
@@ -61,7 +71,80 @@ files; Tutorial; Assistant; the Neo4j connection, set once and used by every Neo
 - Queries run in read-only mode. Model API keys are read from the environment the app was started in.
 - The Fine-tuning page trains a LoRA adapter on uploaded questions and queries, and needs an NVIDIA GPU.
 - Benchmark metrics: pass@k is the share of questions with a fully right answer within k attempts; coverage is how much of \
-the right result was found; Jaccard also penalises extra values; Jaro-Winkler and Levenshtein compare the query's text."""
+the right result was found; Jaccard also penalises extra values; Jaro-Winkler and Levenshtein compare the query's text.
+
+Advice you can draw on:
+- Change one thing at a time, and compare with the previous version by connecting both pipelines to Compare. One question \
+proves little: use a Benchmark to tell whether a change really helps.
+- The model invents labels, relationships or properties: connect a Schema widget (vanilla gives the model no schema).
+- The query runs but returns nothing: often a value is written differently in the database, or a relationship is missing or \
+reversed. Look at the query for the likely culprit and name it. Pruning the schema doesn't help here. Try Schema mode enhanced, which shows example values, or Rescue, or a more precise question.
+- The query fails with an error: Rescue, which shows the model its error, with 2 or 3 attempts.
+- The query runs but answers something else: Self-verification after Rescue or Cascade (one more model call per attempt), a \
+clearer question, or a stronger model.
+- The prompt is long, slow or expensive, or the model gets lost in a large schema: use a pruning mode, starting with \
+exact_match. It costs no model call, but only finds labels that share words with the question; if none does, it uses the whole schema. llm_pruning also \
+understands synonyms, but costs a model call. The next two need a spaCy model installed, so suggest them last. similarity uses word vectors; a lower threshold keeps more, and it may keep \
+nothing. ner_exact_match avoids confusing names of entities with labels.
+- With exact_match, too many relationships between the same labels: add relationship_types to "Match on". It's the first \
+thing to try.
+- How "Match on" works (exact_match and ner_exact_match only): node labels are always matched, even without entity_types, so replacing \
+entity_types with relationship_types gives the same result as adding it. Without relationship_types, every relationship \
+between two matched labels is kept. With relationship_types, if the question names some, only those are kept: good when the \
+same labels are linked by many kinds of relationship, risky when the question words the relationship differently. It only \
+sees relationship types that have properties. node_properties and relationship_properties keep only the properties the \
+question names, or all of them if it names none: they shorten the prompt.
+- Pruning removed something needed: use Cascade, which widens the schema after each failure, or match on fewer elements.
+- enhanced and all pruning modes read the database's statistics the first time: slow on large graphs, then cached.
+- There are similar solved questions: a Retriever, which teaches the model your query patterns. Include outputs (+O) when \
+the shape of the values matters. If examples are off topic, add a RAG judge, for example retrieving 10 and keeping 3. If too \
+few, Adaptive RAG.
+- Rescue is for errors the model can fix by seeing them; Cascade is for a schema pruned too much; Adaptive RAG is for too \
+few examples."""
+
+LAST_RULES = """Before answering, remember: write everything in the language of the user's last message, without mixing \
+languages; be brief; recommend first the option that fits this canvas and these results best."""
+
+PROPOSALS = """Proposing changes to settings:
+When you recommend changing settings of widgets that are already on the canvas, also fill in "changes": the app shows them \
+below your answer as a proposal with an Apply button. Don't describe where to click for those.
+- Use the exact names of widgets and settings written in the canvas, and only the values listed for that setting.
+- Only for the option you recommend first, with every setting it needs, and only if it changes a current value.
+- It can't add, remove or connect widgets, or choose models: explain those as steps for the user."""
+
+# For models that can't be made to answer in a given structure.
+TEXT_PROPOSALS = """Proposing changes to settings:
+When you recommend changing settings of widgets that are already on the canvas, end the answer with a block like this one. \
+The app shows it to the user as a proposal with an Apply button, so don't mention the block or repeat its JSON.
+```changes
+[{"widget": "Schema", "setting": "Match on", "value": ["entity_types", "relationship_types"]}]
+```
+- Use the exact names of widgets and settings written in the canvas, and only the values listed for that setting.
+- Only for the change you recommend most, and only if it changes a current value. No block if you recommend none.
+- It can't add, remove or connect widgets, or choose models: explain those as steps for the user."""
+
+
+class ProposedChange(BaseModel):
+    """A new value for one setting of a widget on the canvas."""
+
+    widget: str = Field(description="The widget's name, as written in the canvas.")
+    setting: str = Field(description="The setting's name, as written in the canvas or in the widget's description.")
+    value: Union[bool, float, str, List[str]] = Field(description="The new value. A list for settings that take several.")
+
+
+class Reply(BaseModel):
+    """The assistant's reply."""
+
+    language: str = Field(description="The language the user's last message is written in, such as English or Italian.")
+    answer: str = Field(description="What to tell the user, entirely in that language.")
+    changes: List[ProposedChange] = Field(
+        description="The changes to settings the answer recommends first. Empty only if it recommends none on existing widgets."
+    )
+
+
+# What a proposal may touch: nothing that names a file, a server or a model.
+CHANGEABLE_KINDS = {"select", "multiselect", "number", "boolean", "textarea"}
+_CHANGES = re.compile(r"```changes\s*\n(.*?)(?:```|\Z)", re.DOTALL)
 
 
 def _widget_guide() -> str:
@@ -71,6 +154,8 @@ def _widget_guide() -> str:
         lines.append(f"- {w['label']} ({w['category']}): {w['description']} Takes: {takes}. Gives: {w['output'] or 'nothing'}.")
         for f in w["fields"]:
             options = f" One of: {', '.join(map(str, f['options']))}." if f.get("options") and f["kind"] != "model" else ""
+            if f.get("show_if"):
+                options += "".join(f" Only used when {k} is one of: {', '.join(v)}." for k, v in f["show_if"].items())
             lines.append(f"  - {f['label']}: {f.get('help') or ''}{options}".rstrip(": "))
     return "\n".join(lines)
 
@@ -80,16 +165,29 @@ def _short(value: Any) -> str:
     return text if len(text) <= MAX_VALUE else text[:MAX_VALUE] + "..."
 
 
-def describe_canvas(graph: Graph, results: List[Dict[str, Optional[str]]]) -> str:
-    """What is on the canvas, leaving out secrets and the addresses of the user's data."""
-    names = {}
+def name_widgets(graph: Graph) -> Dict[str, str]:
+    """What to call each widget: its label, numbered when there are several."""
+    names: Dict[str, str] = {}
     for n in graph.nodes:
         label = WIDGETS_BY_TYPE[n.type]["label"]
         same = sum(1 for other in names.values() if other.split(" #")[0] == label)
         names[n.id] = f"{label} #{same + 1}" if same else label
+    return names
+
+
+def _used_fields(type: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The settings that have an effect, given the others."""
+    fields = {f["name"]: f for f in WIDGETS_BY_TYPE[type]["fields"]}
+    value = lambda name: params.get(name, fields[name]["default"])  # noqa: E731
+    return [f for f in fields.values() if all(value(k) in allowed for k, allowed in f.get("show_if", {}).items())]
+
+
+def describe_canvas(graph: Graph, results: List[Dict[str, Any]]) -> str:
+    """What is on the canvas, leaving out secrets and the addresses of the user's data."""
+    names = name_widgets(graph)
     lines = ["Widgets:"]
     for n in graph.nodes:
-        fields = [f for f in WIDGETS_BY_TYPE[n.type]["fields"] if not f.get("private") and f["name"] not in HIDDEN_FIELDS]
+        fields = [f for f in _used_fields(n.type, n.params) if not f.get("private") and f["name"] not in HIDDEN_FIELDS]
         values = [(f["label"], n.params.get(f["name"], f["default"])) for f in fields]
         settings = "; ".join(f"{label} = {_short(v)}" for label, v in values if v not in (None, "", []))
         if n.type == "neo4j":
@@ -101,7 +199,15 @@ def describe_canvas(graph: Graph, results: List[Dict[str, Optional[str]]]) -> st
         problems = "; ".join(f"{names[i.node_id]}: {i.message}" for i in p.issues)
         lines.append(f"Pipeline at {names[p.generate_id]}: technique {p.technique}; problems: {problems or 'none'}")
     for r in results:
-        lines.append(f"Last run of {r.get('name')}: query: {_short(r.get('cypher') or 'none')}; error: {_short(r.get('error') or 'none')}")
+        facts = [f"query: {_short(r['cypher'])}"] if r.get("cypher") else []
+        facts.append(f"error: {_short(r['error'])}" if r.get("error") else "no error")
+        if r.get("rows") is not None:
+            facts.append(f"rows returned: {r['rows']}")
+        if r.get("prompt_tokens"):
+            facts.append(f"prompt tokens: {r['prompt_tokens']}")
+        facts += [f"{k}: {v:.3f}" for k, v in (r.get("metrics") or {}).items()]
+        when = " (before the pipeline was changed)" if r.get("stale") else ""
+        lines.append(f"Last run of the pipeline named \"{r['name']}\"{when}: " + "; ".join(facts))
     return "\n".join(lines)
 
 
@@ -112,8 +218,62 @@ def _text(answer: Any) -> str:
     return str(content).strip()
 
 
-def ask(model: Node, messages: List[Dict[str, str]], graph: Graph, results: List[Dict[str, Optional[str]]]) -> str:
-    """The assistant's answer to the last message."""
+def _valid(field: Dict[str, Any], value: Any) -> bool:
+    kind, options = field["kind"], field.get("options") or []
+    if kind == "select":
+        return value in options
+    if kind == "multiselect":
+        return isinstance(value, list) and bool(value) and all(v in options for v in value)
+    if kind == "boolean":
+        return isinstance(value, bool)
+    if kind == "number":
+        number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        whole = "step" in field or (number and float(value).is_integer())
+        return number and whole and field.get("min", value) <= value <= field.get("max", value)
+    return isinstance(value, str) and bool(value.strip())
+
+
+def split_answer(answer: str) -> Tuple[str, Any]:
+    """The text and the proposal of an answer following TEXT_PROPOSALS."""
+    blocks = _CHANGES.findall(answer)
+    text = re.sub(r"\n{3,}", "\n\n", _CHANGES.sub("", answer)).strip()
+    try:
+        proposed = json.loads(blocks[-1]) if blocks else []
+    except ValueError:
+        proposed = []
+    return text, proposed
+
+
+def check_changes(proposed: Any, graph: Graph) -> List[Dict[str, Any]]:
+    """What the app needs to make the proposed changes, without the ones that make no sense."""
+    ids = {name.lower(): id for id, name in name_widgets(graph).items()}
+    nodes = {n.id: n for n in graph.nodes}
+    after = {n.id: dict(n.params) for n in graph.nodes}
+    changes: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for item in proposed if isinstance(proposed, list) else []:
+        node = nodes.get(ids.get(str(item.get("widget", "")).lower(), "")) if isinstance(item, dict) else None
+        if node is None:
+            continue
+        wanted = str(item.get("setting", "")).lower()
+        field = next((f for f in WIDGETS_BY_TYPE[node.type]["fields"] if wanted in (f["label"].lower(), f["name"])), None)
+        value = item.get("value")
+        if not field or field.get("private") or field["name"] in HIDDEN_FIELDS or field["kind"] not in CHANGEABLE_KINDS or not _valid(field, value):
+            continue
+        before = node.params.get(field["name"], field["default"])
+        if value == before:
+            continue
+        after[node.id][field["name"]] = value
+        changes[node.id, field["name"]] = {
+            "node_id": node.id, "field": field["name"], "value": value, "before": before,
+            "widget": name_widgets(graph)[node.id], "setting": field["label"],
+        }
+
+    used = {id: {f["name"] for f in _used_fields(nodes[id].type, params)} for id, params in after.items()}
+    return [c for c in changes.values() if c["field"] in used[c["node_id"]]]
+
+
+def ask(model: Node, messages: List[Dict[str, str]], graph: Graph, results: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The assistant's answer to the last message, and the changes to settings it proposes."""
     spec, issues = compile_model(model)
     if issues:
         raise ValueError(" ".join(i.message for i in issues))
@@ -122,14 +282,20 @@ def ask(model: Node, messages: List[Dict[str, str]], graph: Graph, results: List
     llm = load_model(spec)
     if isinstance(llm, LocalModel) and llm.prompt_format != "chat":
         raise ValueError("This local model can only complete text, not chat: choose another one for the assistant.")
-    if isinstance(llm, str):
-        llm = resolve_pruning_model(llm)  # without the limits meant for queries
-    system = f"{GUIDE}\n\nThe widgets:\n{_widget_guide()}\n\nThe user's canvas now:\n<canvas>\n{describe_canvas(graph, results)}\n</canvas>"
+    structured = isinstance(llm, str)  # servers and local models may not support it
+    if structured:
+        llm = resolve_pruning_model(llm).with_structured_output(Reply)  # without the limits meant for queries
+    system = f"{GUIDE}\n\nThe widgets:\n{_widget_guide()}\n\nThe user's canvas now:\n<canvas>\n{describe_canvas(graph, results)}\n</canvas>\n\n{PROPOSALS if structured else TEXT_PROPOSALS}\n\n{LAST_RULES}"
     recent = messages[-MAX_MESSAGES:]
     while recent and recent[0]["role"] != "user":  # some providers want the user to speak first
         recent = recent[1:]
     history = [(HumanMessage if m["role"] == "user" else AIMessage)(content=m["content"]) for m in recent]
-    answer = _text(llm.invoke([SystemMessage(content=system), *history]))
-    if not answer:
+    reply = llm.invoke([SystemMessage(content=system), *history])
+    if structured:
+        text, proposed = (reply.answer.strip(), [c.model_dump() for c in reply.changes]) if reply else ("", [])
+    else:
+        text, proposed = split_answer(_text(reply))
+    changes = check_changes(proposed, graph)
+    if not text and not changes:
         raise ValueError("The model gave no answer. If it reasons before answering, raise its longest answer.")
-    return answer
+    return {"answer": text or "I suggest this change:", "changes": changes}

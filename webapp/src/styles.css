@@ -228,3 +228,14 @@ button.link { display: inline; padding: 0; border: 0; background: none; color: v
 .assistant-question li button { width: 100%; text-align: left; }
 .assistant-question .actions { flex-wrap: wrap; }
 @media (max-width: 1250px) { .tutorial-button span { display: none; } }
+
+.proposal { padding: 10px 12px; border: 1px solid #b9d0ee; background: #f3f8fe; border-radius: 8px; display: grid; gap: 8px; }
+.proposal h3 { font-size: 13px; }
+.proposal dl > div { display: block; }
+.proposal dd { text-align: left; }
+.proposal del { color: var(--muted); }
+.proposal ins { font-weight: 600; text-decoration: none; }
+.proposal ins::before { content: "→ "; font-weight: 400; }
+.applied { display: flex; align-items: center; gap: 6px; color: var(--good); }
+.applied button { margin-left: 6px; color: var(--text); }
+.hint { text-align: left; background: #fdf1dc; border-color: #ecd3a4; }

@@ -283,7 +283,14 @@ function Editor({ catalog }: { catalog: Catalog }) {
       return [p.generate_id, twins > 1 ? `${names[i]} (${names.slice(0, i + 1).filter((n) => n === names[i]).length})` : names[i]];
     }));
   }, [nameKey, pipelines]);
-  const assistant = useAssistant(catalog, nodes, graph, runs, captions);
+  const assistant = useAssistant({
+    catalog, nodes, graph, runs, names: captions,
+    isStale: (id, r) => pipelines.find((p) => p.generate_id === id)?.code !== r.code,
+    onChange: (changes) => setNodes((all) => all.map((n) => {
+      const mine = changes.filter((c) => c.node_id === n.id);
+      return mine.length ? { ...n, data: { ...n.data, params: { ...n.data.params, ...Object.fromEntries(mine.map((c) => [c.field, c.value])) } } } : n;
+    })),
+  });
   const context = useMemo(() => {
     const status = new Map<string, Status>();
     for (const [id, r] of Object.entries(runs)) {

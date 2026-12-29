@@ -15,30 +15,23 @@ test("only models ready to chat are offered, once each", () => {
   expect(list(["local_model", { model_id: "q" }], ["local_model", { model_id: "q2", adapter_path: "/a" }])).toEqual(["local q"]);
 });
 
-test("the assistant needs a model, and uses the only one without asking", () => {
-  expect(decide([], null, null, false)).toEqual({ model: null, question: null });
-  expect(decide([a], null, null, false)).toEqual({ model: a, question: null });
-  expect(decide([b], null, a, false)).toEqual({ model: b, question: null }); // never used yet: just follow the canvas
-});
-
-test("with several models the user chooses, once", () => {
-  expect(decide([a, b], null, a, false).question).toEqual({ kind: "choose", options: [a, b] });
-  expect(decide([a, b], { key: "b", seen: ["a", "b"] }, null, false)).toEqual({ model: b, question: null });
+test("the assistant is never turned on without asking", () => {
+  expect(decide([], null, null)).toEqual({ model: null, question: null });
+  expect(decide([a], null, null)).toEqual({ model: null, question: { kind: "choose", options: [a] } });
+  expect(decide([a, b], null, null)).toEqual({ model: null, question: { kind: "choose", options: [a, b] } });
+  expect(decide([a, b], { key: "b", seen: ["a", "b"] }, null)).toEqual({ model: b, question: null });
 });
 
 test("a new model is proposed, and the old one stays until the user agrees", () => {
-  expect(decide([a, b, c], { key: "b", seen: ["a", "b"] }, b, true)).toEqual({ model: b, question: { kind: "switch", from: "b", to: c } });
-  expect(decide([b], null, a, true)).toEqual({ model: a, question: { kind: "switch", from: "a", to: b } });
-  expect(decide([b], { key: "a", seen: ["a", "b"] }, a, true)).toEqual({ model: a, question: null }); // they chose to keep it
+  expect(decide([a, b, c], { key: "b", seen: ["a", "b"] }, b)).toEqual({ model: b, question: { kind: "switch", from: "b", to: c } });
+  expect(decide([b], { key: "a", seen: ["a"] }, a)).toEqual({ model: a, question: { kind: "switch", from: "a", to: b } });
+  expect(decide([b], { key: "a", seen: ["a", "b"] }, a)).toEqual({ model: a, question: null }); // they chose to keep it
 });
 
-test("turning it off is respected until there is something new", () => {
-  const off = { key: null, seen: ["a", "b"] };
-  expect(decide([a, b], off, null, false)).toEqual({ model: null, question: null });
-  expect(decide([a, b, c], off, null, false).question?.kind).toBe("choose");
+test("a refusal is respected, also when models are added", () => {
+  expect(decide([a, b, c], { key: null, seen: ["a"] }, null)).toEqual({ model: null, question: null });
 });
 
 test("a saved choice that is no longer on the canvas is asked again", () => {
-  expect(decide([b, c], { key: "a", seen: ["a"] }, null, false).question?.kind).toBe("choose");
-  expect(decide([b], { key: "a", seen: ["a"] }, null, false).model).toBe(b);
+  expect(decide([b], { key: "a", seen: ["a"] }, null)).toEqual({ model: null, question: { kind: "choose", options: [b] } });
 });

@@ -41,7 +41,7 @@ export function chatModels(nodes: WidgetNodeType[], defaults: Record<string, Par
   return [...found.values()];
 }
 
-/** What the user decided, or null while there's only been one model to use. */
+/** What the user decided. Until they do, the assistant stays off. */
 export interface Choice {
   key: string | null; // null: they don't want the assistant
   seen: string[]; // the models they decided among: only a new one is worth asking again
@@ -50,24 +50,15 @@ export interface Choice {
 export type Question = { kind: "choose"; options: ChatModel[] } | { kind: "switch"; from: string; to: ChatModel };
 
 /**
- * Which model answers, and whether to ask the user about it.
+ * Which model answers, and whether to ask the user about it. Nothing is turned on, or changed, without asking.
  * `current` is the model in use until now: it stays in use until the user agrees to change it.
  */
-export function decide(models: ChatModel[], choice: Choice | null, current: ChatModel | null, talking: boolean): { model: ChatModel | null; question: Question | null } {
-  if (!models.length) return { model: null, question: null };
-  if (choice && choice.key === null) {
-    const isNew = models.some((m) => !choice.seen.includes(m.key));
-    return { model: null, question: isNew && models.length > 1 ? { kind: "choose", options: models } : null };
-  }
-  const usedKey = choice?.key ?? (talking ? current?.key : undefined);
-  if (usedKey === undefined) {
-    return models.length === 1 ? { model: models[0], question: null } : { model: null, question: { kind: "choose", options: models } };
-  }
-  const onCanvas = models.find((m) => m.key === usedKey);
-  const used = onCanvas ?? (current?.key === usedKey ? current : null);
-  const seen = choice?.seen ?? [usedKey];
-  const added = models.filter((m) => m.key !== usedKey && !seen.includes(m.key));
-  if (!used) return models.length === 1 ? { model: models[0], question: null } : { model: null, question: { kind: "choose", options: models } };
+export function decide(models: ChatModel[], choice: Choice | null, current: ChatModel | null): { model: ChatModel | null; question: Question | null } {
+  if (!models.length || (choice && choice.key === null)) return { model: null, question: null };
+  const onCanvas = models.find((m) => m.key === choice?.key);
+  const used = onCanvas ?? (choice && current?.key === choice.key ? current : null);
+  if (!choice || !used) return { model: null, question: { kind: "choose", options: models } };
+  const added = models.filter((m) => m.key !== choice.key && !choice.seen.includes(m.key));
   if (!added.length) return { model: used, question: null };
   return { model: used, question: added.length === 1 ? { kind: "switch", from: used.label, to: added[0] } : { kind: "choose", options: onCanvas ? models : [used, ...models] } };
 }

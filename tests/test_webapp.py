@@ -914,11 +914,17 @@ def chat(monkeypatch):
     from text2cypher_composer.webapp import assistant
 
     llm = MagicMock()
-    llm.invoke.return_value = AIMessage("Press Run.")
+    llm.with_structured_output.return_value.invoke.return_value = assistant.Reply(language="English", answer="Press Run.", changes=[])
     resolve = MagicMock(return_value=llm)
     monkeypatch.setattr(assistant, "resolve_pruning_model", resolve)
-    llm.resolve = resolve
-    return llm
+    chat = llm.with_structured_output.return_value
+    chat.resolve = resolve
+    # models behind an endpoint, which answer with text
+    chat.endpoint = MagicMock()
+    chat.endpoint.invoke.return_value = AIMessage("Press Run.")
+    load = assistant.load_model
+    monkeypatch.setattr(assistant, "load_model", lambda spec: chat.endpoint if isinstance(spec, dict) else load(spec))
+    return chat
 
 
 def test_assistant_knows_the_app_and_the_canvas_but_no_secrets(client, chat):
@@ -929,7 +935,7 @@ def test_assistant_knows_the_app_and_the_canvas_but_no_secrets(client, chat):
     }, ["g>re", "re>c"])
     client.post("/api/connection", json=SAVED)
     answer = ask_assistant(client, canvas=canvas, results=[{"name": "vanilla", "cypher": "RETURN 1", "error": "Boom"}])
-    assert answer.json() == {"answer": "Press Run."}
+    assert answer.json() == {"answer": "Press Run.", "changes": []}
     chat.resolve.assert_called_once_with("gpt-4o")
     system = chat.invoke.call_args.args[0][0].content
     for widget in WIDGETS:
@@ -940,6 +946,82 @@ def test_assistant_knows_the_app_and_the_canvas_but_no_secrets(client, chat):
     assert "Strategy = standard" in system  # settings left at their default are described too
     for secret in ("s3cret", "k3y", "private-host", "someone", "bolt://mine"):
         assert secret not in system
+
+
+def test_assistant_is_told_how_the_last_runs_went(client, chat):
+    ask_assistant(client, results=[
+        {"name": "Schema", "cypher": "RETURN 1", "rows": 0, "prompt_tokens": 900, "stale": True},
+        {"name": "RAG", "metrics": {"pass@1": 0.25}},
+    ])
+    system = chat.invoke.call_args.args[0][0].content
+    assert 'Last run of the pipeline named "Schema" (before the pipeline was changed): query: RETURN 1; no error; rows returned: 0; prompt tokens: 900' in system
+    assert "pass@1: 0.250" in system
+
+
+def propose(*changes, **nodes):
+    from text2cypher_composer.webapp.assistant import check_changes
+
+    canvas = Graph(**graph({**SCHEMA, **nodes}, SCHEMA_EDGES))
+    return {(c["node_id"], c["field"]): c["value"] for c in check_changes(list(changes), canvas)}
+
+
+def test_assistant_proposals_are_read():
+    both = ["entity_types", "relationship_types"]
+    assert propose({"widget": "Schema", "setting": "Match on", "value": both}) == {("s", "schema_components"): both}
+    assert propose({"widget": "schema #2", "setting": "Mode", "value": "enhanced"}, s2=("schema", {})) == {("s2", "schema_mode"): "enhanced"}
+
+
+@pytest.mark.parametrize("change", [
+    {"widget": "Schema", "setting": "Match on", "value": ["invented"]},
+    {"widget": "Schema", "setting": "Match on", "value": []},
+    {"widget": "Schema", "setting": "Mode", "value": "exact_match"},  # already so
+    {"widget": "Schema", "setting": "Similarity threshold", "value": 0.3},  # not used by this mode
+    {"widget": "Schema", "setting": "Invented", "value": 1},
+    {"widget": "Cascade", "setting": "Strategy", "value": "delta"},  # not on the canvas
+    {"widget": "Rescue", "setting": "Attempts", "value": 0},
+    {"widget": "Rescue", "setting": "Attempts", "value": 1.5},
+    {"widget": "Rescue", "setting": "Attempts", "value": True},
+    {"widget": "Neo4j", "setting": "URI", "value": "bolt://evil"},
+    {"widget": "Neo4j", "setting": "password", "value": "x"},
+    {"widget": "Model", "setting": "Model id", "value": "gpt-9"},
+    "nonsense",
+])
+def test_assistant_proposals_that_make_no_sense_are_dropped(change):
+    assert propose(change, re=("rescue", {})) == {}
+
+
+def test_assistant_proposals_are_checked_together():
+    changes = propose(
+        {"widget": "Schema", "setting": "Similarity threshold", "value": 0.3}, {"widget": "Schema", "setting": "Mode", "value": "similarity"},
+    )
+    assert changes == {("s", "similarity_threshold"): 0.3, ("s", "schema_mode"): "similarity"}
+
+
+CHAT_ENDPOINT = ("endpoint", {"model": "m", "base_url": "http://h/v1"})
+
+
+def test_assistant_answers_come_with_their_proposal(client, chat):
+    from text2cypher_composer.webapp.assistant import Reply
+
+    change = {"widget": "Schema", "setting": "Mode", "value": "enhanced"}
+    canvas = graph(SCHEMA, SCHEMA_EDGES)
+    chat.invoke.return_value = Reply(language="English", answer="Try this.", changes=[change])
+    structured = ask_assistant(client, canvas=canvas).json()
+    chat.endpoint.invoke.return_value.content = f"Try this.\n```changes\n{json.dumps([change])}\n```"
+    assert ask_assistant(client, model=CHAT_ENDPOINT, canvas=canvas).json() == structured
+    assert structured["answer"] == "Try this."
+    assert [(c["node_id"], c["before"], c["value"]) for c in structured["changes"]] == [("s", "exact_match", "enhanced")]
+
+
+def test_a_broken_proposal_never_reaches_the_user(client, chat):
+    chat.endpoint.invoke.return_value.content = "Do this.\n```changes\n[{oops"
+    assert ask_assistant(client, model=CHAT_ENDPOINT).json() == {"answer": "Do this.", "changes": []}
+
+
+def test_settings_without_effect_are_not_described(client, chat):
+    ask_assistant(client, canvas=graph({"s": ("schema", {})}, SCHEMA_EDGES))
+    canvas = chat.invoke.call_args.args[0][0].content.split("<canvas>")[1]
+    assert "Mode = schema" in canvas and "Match on" not in canvas
 
 
 def test_assistant_gets_the_recent_conversation_starting_from_the_user(client, chat):

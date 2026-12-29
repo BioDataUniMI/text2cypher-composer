@@ -1,11 +1,35 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { askAssistant, type Graph } from "./api";
 import { chatModels, decide, restoreChoice, storeChoice, type ChatModel, type Choice } from "./assistantModel";
-import type { Catalog, ChatMessage, Params, Run, WidgetNodeType } from "./types";
+import { metrics } from "./metrics";
+import type { Catalog, Change, ChatMessage, LastResult, Params, Run, WidgetNodeType } from "./types";
 
 const SETTLE_MS = 1500; // a model's name being typed isn't a new model at every letter
 
-export function useAssistant(catalog: Catalog, nodes: WidgetNodeType[], graph: Graph, runs: Record<string, Run>, names: Map<string, string>) {
+/** The facts about the last runs that help giving advice: never the rows. */
+function describeRuns(runs: Record<string, Run>, names: Map<string, string>, isStale: (id: string, r: Run) => boolean): LastResult[] {
+  return Object.entries(runs).filter(([, r]) => r.result || r.error || r.benchmark?.rows.length).map(([id, r]) => ({
+    name: names.get(id) ?? "Pipeline",
+    cypher: r.result?.cypher ?? null,
+    error: r.error ?? r.benchmark?.error ?? r.result?.execution_error ?? null,
+    rows: r.result && r.result.executed ? r.result.row_count : null,
+    prompt_tokens: r.result?.prompt_tokens ?? null,
+    metrics: r.benchmark?.rows.length ? { questions: r.benchmark.rows.length, ...Object.fromEntries(metrics(r.benchmark.rows, r.benchmark.summary?.k ?? 1)) } : {},
+    stale: isStale(id, r),
+  }));
+}
+
+interface Options {
+  catalog: Catalog;
+  nodes: WidgetNodeType[];
+  graph: Graph;
+  runs: Record<string, Run>;
+  names: Map<string, string>;
+  isStale: (id: string, r: Run) => boolean;
+  onChange: (changes: { node_id: string; field: string; value: unknown }[]) => void;
+}
+
+export function useAssistant({ catalog, nodes, graph, runs, names, isStale, onChange }: Options) {
   const defaults = useMemo(
     () => Object.fromEntries(catalog.widgets.map((w) => [w.type, Object.fromEntries(w.fields.map((f) => [f.name, f.default])) as Params])),
     [catalog],
@@ -29,13 +53,23 @@ export function useAssistant(catalog: Catalog, nodes: WidgetNodeType[], graph: G
   useEffect(() => storeChoice(choice), [choice]);
 
   const steady = settled === signature;
-  const decision = decide(live, choice, current.current, messages.length > 0);
+  const decision = decide(live, choice, current.current);
   // while a name is being typed, the model in use stays and nothing is asked
   const model = steady ? decision.model : live.find((m) => m.key === current.current?.key) ?? current.current;
   useEffect(() => {
-    if (steady) current.current = model;
+    if (steady && model) current.current = model;
   });
   const question = choosing && live.length ? { kind: "choose" as const, options: live } : steady ? decision.question : null;
+
+  const results = describeRuns(runs, names, isStale);
+  const troubled = results.find((r) => !r.stale && (r.error || r.rows === 0));
+  /** Make the proposed changes, or put back what was there before. */
+  const apply = (index: number, undo: boolean) => {
+    const changes = messages[index].changes!;
+    onChange(changes.map((c: Change) => ({ node_id: c.node_id, field: c.field, value: undo ? c.before : c.value })));
+    setMessages(messages.map((m, i) => (i === index ? { ...m, applied: !undo } : m)));
+  };
+  const canApply = (changes: Change[]) => changes.every((c) => nodes.some((n) => n.id === c.node_id));
 
   const settle = (key: string | null) => {
     setChoice({ key, seen: [...new Set([...live.map((m) => m.key), ...(key ? [key] : [])])] });
@@ -50,12 +84,9 @@ export function useAssistant(catalog: Catalog, nodes: WidgetNodeType[], graph: G
     setMessages(next);
     setWaiting(true);
     setError(null);
-    const results = Object.entries(runs).filter(([, r]) => r.result || r.error).map(([key, r]) => ({
-      name: names.get(key) ?? "Pipeline", cypher: r.result?.cypher ?? null, error: r.error ?? r.result?.execution_error ?? null,
-    }));
     try {
-      const { answer } = await askAssistant(model, next, graph, results);
-      if (conversation.current === id) setMessages([...next, { role: "assistant", content: answer }]);
+      const { answer, changes } = await askAssistant(model, next, graph, results);
+      if (conversation.current === id) setMessages([...next, { role: "assistant", content: answer, changes }]);
     } catch (e) {
       if (conversation.current === id) setError(e instanceof Error ? e.message : String(e));
     }
@@ -65,7 +96,8 @@ export function useAssistant(catalog: Catalog, nodes: WidgetNodeType[], graph: G
   return {
     open, setOpen, question,
     panel: {
-      model, models: live, messages, waiting, error, onAsk: ask,
+      model, models: live, messages, waiting, error, onAsk: ask, onApply: apply, canApply,
+      hint: !troubled ? null : `Why did the last query${results.length > 1 ? ` of the pipeline "${troubled.name}"` : ""} ${troubled.error ? "fail, and how can I fix it" : "return nothing, and what can I try"}?`,
       onClear: () => {
         conversation.current++;
         setMessages([]);
@@ -81,7 +113,11 @@ export function useAssistant(catalog: Catalog, nodes: WidgetNodeType[], graph: G
         setOpen(true);
       },
       onKeep: () => settle(current.current?.key ?? null),
-      onOff: () => settle(null),
+      onOff: () => {
+        current.current = null;
+        settle(null);
+      },
+      isOn: !!model,
     },
   };
 }

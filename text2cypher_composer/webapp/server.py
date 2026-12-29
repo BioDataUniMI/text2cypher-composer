@@ -65,6 +65,10 @@ class LastResult(BaseModel):
     name: str
     cypher: Optional[str] = None
     error: Optional[str] = None
+    rows: Optional[int] = None  # how many: the rows themselves are never sent
+    prompt_tokens: Optional[int] = None
+    metrics: Dict[str, float] = Field(default_factory=dict)
+    stale: bool = False
 
 
 class AssistantRequest(BaseModel):
@@ -325,7 +329,7 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
     def ask_assistant(request: AssistantRequest) -> Dict[str, Any]:
         messages, results = ([m.model_dump() for m in items] for items in (request.messages, request.results))
         try:
-            return {"answer": assistant.ask(request.model, messages, request.graph, results)}
+            return to_jsonable(assistant.ask(request.model, messages, request.graph, results))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except Exception as e:  # the provider refused, no network, missing extras...

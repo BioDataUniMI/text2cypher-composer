@@ -50,7 +50,7 @@ export const STEPS: Step[] = [
     title: "Go further",
     text: [
       "Connect two pipelines to Compare to see them side by side. Replace Question with Benchmark to measure a pipeline on many questions.",
-      "The Fine-tuning page trains a model on your own examples. If you have questions, once a model is set, ask the Assistant. You can reopen this tutorial from the top bar.",
+      "The Fine-tuning page trains a model on your own examples. Once a model is set, you can turn on the Assistant for explanations and advice. You can reopen this tutorial from the top bar.",
     ],
     target: ".pages", side: "below",
   },
