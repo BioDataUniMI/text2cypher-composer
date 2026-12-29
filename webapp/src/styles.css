@@ -39,7 +39,7 @@ button.icon { padding: 6px; border-color: transparent; background: none; }
 
 .topbar { grid-area: top; display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
 .topbar h1 { font-size: 15px; }
-.logo { width: 28px; height: 28px; }
+.logo { width: 32px; height: 32px; }
 .github { display: grid; padding: 4px; margin-right: 12px; color: var(--muted); border-radius: 6px; }
 .github:hover { color: var(--text); }
 .spacer { flex: 1; }
