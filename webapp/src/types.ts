@@ -216,7 +216,16 @@ export interface LoRA {
   gradient_accumulation_steps: number;
 }
 
+/** The Fine-tuning page's form. Numbers are kept as typed, so that they can be empty for a while. */
+export interface TuningForm {
+  dataset: string;
+  testPercent: string;
+  name: string;
+  lora: Record<string, string | boolean>;
+}
+
 export interface FineTuningInfo {
+  fields: { name: keyof LoRA; label: string; min: number; max: number; step?: "any"; help?: string }[];
   missing: string[];
   gpu: string | null;
   models: string[];

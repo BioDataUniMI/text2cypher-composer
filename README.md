@@ -1261,9 +1261,11 @@ the saved password.
 - **Assistant.** It explains the app, looks for what's wrong with your pipeline and suggests how to improve
   it. When it recommends changing some settings, you can apply the proposal with a click, and undo it.
   It's off until you agree to turn it on, once a model is set on the canvas, and uses that same model. With
-  several models you choose one, and when you add another it asks whether to switch. It receives your
-  messages, the canvas and the last queries, errors and metrics, but no passwords, keys, addresses or
-  database rows. Its requests are billed like any other.
+  several models you choose one, and when you add another it asks whether to switch. On the Fine-tuning
+  page it also helps to choose the training settings, and to understand a training's loss or failure. It
+  receives your messages, the canvas and the last queries, errors and metrics (on the Fine-tuning page, also
+  its settings and the progress and logs of your trainings), but no passwords, keys, addresses, training
+  examples or database rows. Its requests are billed like any other.
 - **Several pipelines** can share a canvas, to try techniques on the same question. Connect their
   results to a Compare widget to see side by side their rows (which are shared, which aren't, and
   the Jaccard and coverage metrics of [`evaluate_technique`](#bulk-evaluation)), queries, charts,

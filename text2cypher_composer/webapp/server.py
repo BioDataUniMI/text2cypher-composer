@@ -28,6 +28,7 @@ from . import assistant, benchmark, connection, finetune
 from .catalog import CATEGORIES, WIDGETS
 from .compare import compare_results
 from .compiler import MODEL_OPTIONS, Graph, Node, Pipeline, compile_graph, run_options, to_python
+from .finetune import LoRA
 from .models import PROVIDERS, list_endpoint_models, list_models, load_model, model_label
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -71,11 +72,21 @@ class LastResult(BaseModel):
     stale: bool = False
 
 
+class TuningForm(BaseModel):
+    """The Fine-tuning page as it's being filled in: anything may be missing."""
+
+    dataset: str = ""
+    test_percent: Optional[float] = None
+    name: str = ""
+    training: Dict[str, Any] = Field(default_factory=dict)
+
+
 class AssistantRequest(BaseModel):
     model: Node
     messages: List[ChatMessage] = Field(min_length=1)
     graph: Graph
     results: List[LastResult] = Field(default_factory=list)
+    tuning: Optional[TuningForm] = None  # when the user is on the Fine-tuning page
 
 
 class Upload(BaseModel):
@@ -89,20 +100,6 @@ class Rows(BaseModel):
 class Split(BaseModel):
     dataset: str
     test_percent: float = Field(10, ge=0, le=90)
-
-
-class LoRA(BaseModel):
-    """The `LoRATrainingConfig` fields the interface offers."""
-
-    base_model: str
-    load_in_4bit: bool = True
-    num_train_epochs: int = Field(3, ge=1, le=100)
-    learning_rate: float = Field(2e-4, gt=0, le=1)
-    lora_r: int = Field(16, ge=1, le=512)
-    lora_alpha: int = Field(32, ge=1, le=1024)
-    max_length: int = Field(512, ge=32, le=32768)
-    per_device_train_batch_size: int = Field(2, ge=1, le=256)
-    gradient_accumulation_steps: int = Field(8, ge=1, le=256)
 
 
 class Training(Split):
@@ -329,7 +326,8 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
     def ask_assistant(request: AssistantRequest) -> Dict[str, Any]:
         messages, results = ([m.model_dump() for m in items] for items in (request.messages, request.results))
         try:
-            return to_jsonable(assistant.ask(request.model, messages, request.graph, results))
+            tuning = request.tuning.model_dump() if request.tuning else None
+            return to_jsonable(assistant.ask(request.model, messages, request.graph, results, tuning))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except Exception as e:  # the provider refused, no network, missing extras...
@@ -395,6 +393,7 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
             "missing": finetune.missing_libraries(),
             "gpu": finetune.gpu(),
             "models": finetune.SUGGESTED_MODELS,
+            "fields": finetune.FIELDS,
             "defaults": LoRA(base_model=finetune.DEFAULT_BASE_MODEL).model_dump(),
         }
 

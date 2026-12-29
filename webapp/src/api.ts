@@ -1,4 +1,4 @@
-import type { BenchmarkInfo, BenchmarkRun, Canvas, Catalog, Change, ChatMessage, Comparison, FineTuningInfo, LastResult, LoRA, Models, Params, Pipeline, Result, Row, SavedConnection, Split, Training } from "./types";
+import type { BenchmarkInfo, BenchmarkRun, Canvas, Catalog, Change, ChatMessage, Comparison, FineTuningInfo, LastResult, LoRA, Models, Params, Pipeline, Result, Row, SavedConnection, Split, Training, TuningForm } from "./types";
 
 async function send(path: string, body?: unknown): Promise<Response> {
   let response: Response;
@@ -69,6 +69,14 @@ export const saveConnection = (c: { uri: string; username: string; password: str
 export const testConnection = () => request<{ error: string | null }>("/api/connection/test", {});
 export const forgetConnection = () => request<SavedConnection>("/api/connection/forget", {});
 
+const TEXT_SETTINGS = ["base_model", "load_in_4bit"];
+const toNumber = (v: string) => (v.trim() === "" ? null : Number(v));
+/** The form as the server wants it, with null for what is empty. */
+export const describeForm = (f: TuningForm) => ({
+  dataset: f.dataset, name: f.name, test_percent: toNumber(f.testPercent),
+  training: Object.fromEntries(Object.entries(f.lora).map(([k, v]) => [k, typeof v === "string" && !TEXT_SETTINGS.includes(k) ? toNumber(v) : v])),
+});
+
 export const askAssistant = (
-  model: { type: string; params: Params }, messages: ChatMessage[], graph: Graph, results: LastResult[],
-) => request<{ answer: string; changes: Change[] }>("/api/assistant", { model: { id: "assistant", type: model.type, params: model.params }, messages: messages.map(({ role, content }) => ({ role, content })), graph, results });
+  model: { type: string; params: Params }, messages: ChatMessage[], graph: Graph, results: LastResult[], tuning: TuningForm | null,
+) => request<{ answer: string; changes: Change[] }>("/api/assistant", { model: { id: "assistant", type: model.type, params: model.params }, messages: messages.map(({ role, content }) => ({ role, content })), graph, results, tuning: tuning && describeForm(tuning) });

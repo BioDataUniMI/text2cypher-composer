@@ -896,13 +896,14 @@ def test_connection_test_reports_the_reason(client):
 # --- assistant -----------------------------------------------------------------------------
 
 
-def ask_assistant(client, model=("model", {"model": "gpt-4o"}), messages=None, canvas=None, results=()):
+def ask_assistant(client, model=("model", {"model": "gpt-4o"}), messages=None, canvas=None, results=(), tuning=None):
     type_, params = model
     return client.post("/api/assistant", json={
         "model": {"id": "a", "type": type_, "params": params},
         "messages": messages or [{"role": "user", "content": "Help?"}],
         "graph": canvas or graph(),
         "results": list(results),
+        "tuning": tuning,
     })
 
 
@@ -1016,6 +1017,70 @@ def test_assistant_answers_come_with_their_proposal(client, chat):
 def test_a_broken_proposal_never_reaches_the_user(client, chat):
     chat.endpoint.invoke.return_value.content = "Do this.\n```changes\n[{oops"
     assert ask_assistant(client, model=CHAT_ENDPOINT).json() == {"answer": "Do this.", "changes": []}
+
+
+def tuning_form(**values):
+    training = {"base_model": "Qwen/Qwen2.5-7B-Instruct", "load_in_4bit": False, "max_length": 512, "num_train_epochs": 3,
+                "per_device_train_batch_size": 2, "gradient_accumulation_steps": 8, "learning_rate": 2e-4, "lora_r": 16, "lora_alpha": 32}
+    return {"dataset": "", "test_percent": 10, "name": "", "training": training, **values}
+
+
+def test_assistant_sees_the_fine_tuning_page(client, chat, dataset, spawned, tmp_path):
+    from text2cypher_composer.webapp import finetune
+
+    client.post("/api/finetune/runs", json={"name": "first", "dataset": dataset, "training": {**LORA, "base_model": "/private/place/llama"}})
+    folder = tmp_path / "finetuned" / "first"
+    losses = [{"step": i, "loss": 2 / i} for i in range(1, 41)]
+    finetune.write_json(folder / "progress.json", {"status": "failed", "error": f"OutOfMemoryError in {folder}", "losses": losses, "step": 40, "steps": 90})
+    (folder / "log.txt").write_text("reading /private/place/llama/config.json\nCUDA out of memory")
+
+    assert ask_assistant(client, tuning=tuning_form(dataset=dataset)).status_code == 200
+    system = chat.invoke.call_args.args[0][0].content
+    page = system.split("<page>")[1]
+    assert "NVIDIA GPU: none" in page and "36 to train, 4 to test" in page
+    assert "Planned updates with these settings: 6" in page  # 18 batches, 8 at a time, 3 epochs
+    assert "Batches per update must be 16" in page and "512" in page and "much higher than needed" in page
+    assert "Epochs = 3" in page and "OutOfMemoryError" in page and "CUDA out of memory" in page
+    assert "1: 2," in page and "40: 0.05" in page and "step 40 of 90" in page
+    for private in (str(tmp_path), "/private/place", "RETURN '1hop"):
+        assert private not in system
+
+    ask_assistant(client)
+    assert "<page>" not in chat.invoke.call_args.args[0][0].content
+
+
+def test_assistant_copes_with_an_unfinished_form(client, chat, spawned):
+    empty = {"dataset": "gone", "test_percent": None, "name": "", "training": {"base_model": "", "lora_r": None}}
+    for form in (empty, {}):
+        assert ask_assistant(client, tuning=form).status_code == 200
+    assert "Trainings: none yet" in chat.invoke.call_args.args[0][0].content
+
+
+def test_assistant_is_warned_when_queries_would_be_cut(client, chat, dataset, spawned):
+    from text2cypher_composer.webapp import benchmark
+
+    benchmark.write("long", [{"question": f"q{i}", "cypher": f"RETURN {i} " + "x" * 3000} for i in range(20)])
+    ask_assistant(client, tuning=tuning_form(dataset="long"))
+    assert "queries would be cut" in chat.invoke.call_args.args[0][0].content
+
+
+def test_assistant_proposes_training_settings(client, chat, spawned, monkeypatch):
+    from text2cypher_composer.webapp import finetune
+    from text2cypher_composer.webapp.assistant import Reply
+
+    def proposed(*changes):
+        items = [{"widget": "Fine-tuning", "setting": s, "value": v} for s, v in changes]
+        chat.invoke.return_value = Reply(language="English", answer="Try.", changes=items)
+        return {c["field"]: (c["before"], c["value"]) for c in ask_assistant(client, tuning=tuning_form()).json()["changes"]}
+
+    good = proposed(("Batch size", 1), ("Learning rate", 1e-4), ("Kept for testing, %", 20), ("Starting model", "Qwen/Qwen2.5-Coder-1.5B-Instruct"))
+    assert good == {
+        "per_device_train_batch_size": (2, 1), "learning_rate": (2e-4, 1e-4), "test_percent": (10, 20),
+        "base_model": ("Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen2.5-Coder-1.5B-Instruct"),
+    }
+    assert proposed(("Batch size", 0), ("Epochs", 3), ("Epochs", 1.5), ("Starting model", "made/up"), ("Name", "x"), ("Load in 4 bits", True)) == {}
+    monkeypatch.setattr(finetune, "gpu", lambda: "RTX")
+    assert proposed(("Load in 4 bits", True)) == {"load_in_4bit": (False, True)}
 
 
 def test_settings_without_effect_are_not_described(client, chat):

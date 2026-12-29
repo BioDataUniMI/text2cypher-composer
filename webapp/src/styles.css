@@ -165,7 +165,7 @@ mark { background: #ffe2a8; color: inherit; border-radius: 3px; }
 .page li { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .page .toolbar { margin: 0; gap: 12px; }
 .page code { font: 12.5px ui-monospace, monospace; overflow-wrap: anywhere; }
-.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; padding-top: 6px; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); align-items: start; gap: 12px; padding-top: 6px; }
 .path { overflow-wrap: anywhere; }
 .state { font-weight: 500; }
 .state.done { color: var(--good); }
@@ -239,3 +239,6 @@ button.link { display: inline; padding: 0; border: 0; background: none; color: v
 .applied { display: flex; align-items: center; gap: 6px; color: var(--good); }
 .applied button { margin-left: 6px; color: var(--text); }
 .hint { text-align: left; background: #fdf1dc; border-color: #ecd3a4; }
+
+.app.finetuning .assistant-question { right: 16px; }
+@media (min-width: 900px) { .app.finetuning.assisted .page { margin-right: 412px; width: auto; } }

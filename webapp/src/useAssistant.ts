@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { askAssistant, type Graph } from "./api";
 import { chatModels, decide, restoreChoice, storeChoice, type ChatModel, type Choice } from "./assistantModel";
 import { metrics } from "./metrics";
-import type { Catalog, Change, ChatMessage, LastResult, Params, Run, WidgetNodeType } from "./types";
+import type { Catalog, Change, ChatMessage, LastResult, Params, Run, Training, TuningForm, WidgetNodeType } from "./types";
 
+export const TUNING = "finetuning"; // what proposals for the Fine-tuning page have in place of a widget's id
 const SETTLE_MS = 1500; // a model's name being typed isn't a new model at every letter
 
 /** The facts about the last runs that help giving advice: never the rows. */
@@ -26,10 +27,12 @@ interface Options {
   runs: Record<string, Run>;
   names: Map<string, string>;
   isStale: (id: string, r: Run) => boolean;
+  tuning: TuningForm | null; // when the Fine-tuning page is open
+  trainings: Training[];
   onChange: (changes: { node_id: string; field: string; value: unknown }[]) => void;
 }
 
-export function useAssistant({ catalog, nodes, graph, runs, names, isStale, onChange }: Options) {
+export function useAssistant({ catalog, nodes, graph, runs, names, isStale, tuning, trainings, onChange }: Options) {
   const defaults = useMemo(
     () => Object.fromEntries(catalog.widgets.map((w) => [w.type, Object.fromEntries(w.fields.map((f) => [f.name, f.default])) as Params])),
     [catalog],
@@ -69,7 +72,9 @@ export function useAssistant({ catalog, nodes, graph, runs, names, isStale, onCh
     onChange(changes.map((c: Change) => ({ node_id: c.node_id, field: c.field, value: undo ? c.before : c.value })));
     setMessages(messages.map((m, i) => (i === index ? { ...m, applied: !undo } : m)));
   };
-  const canApply = (changes: Change[]) => changes.every((c) => nodes.some((n) => n.id === c.node_id));
+  const pipelineHint = !troubled ? null : `Why did the last query${results.length > 1 ? ` of the pipeline "${troubled.name}"` : ""} ${troubled.error ? "fail, and how can I fix it" : "return nothing, and what can I try"}?`;
+  const tuningHint = trainings[0]?.status === "failed" ? `Why did the training "${trainings[0].name}" fail, and how can I fix it?` : null;
+  const canApply = (changes: Change[]) => changes.every((c) => c.node_id === TUNING || nodes.some((n) => n.id === c.node_id));
 
   const settle = (key: string | null) => {
     setChoice({ key, seen: [...new Set([...live.map((m) => m.key), ...(key ? [key] : [])])] });
@@ -85,7 +90,7 @@ export function useAssistant({ catalog, nodes, graph, runs, names, isStale, onCh
     setWaiting(true);
     setError(null);
     try {
-      const { answer, changes } = await askAssistant(model, next, graph, results);
+      const { answer, changes } = await askAssistant(model, next, graph, results, tuning);
       if (conversation.current === id) setMessages([...next, { role: "assistant", content: answer, changes }]);
     } catch (e) {
       if (conversation.current === id) setError(e instanceof Error ? e.message : String(e));
@@ -97,7 +102,7 @@ export function useAssistant({ catalog, nodes, graph, runs, names, isStale, onCh
     open, setOpen, question,
     panel: {
       model, models: live, messages, waiting, error, onAsk: ask, onApply: apply, canApply,
-      hint: !troubled ? null : `Why did the last query${results.length > 1 ? ` of the pipeline "${troubled.name}"` : ""} ${troubled.error ? "fail, and how can I fix it" : "return nothing, and what can I try"}?`,
+      tuning: !!tuning, hint: tuning ? tuningHint : pipelineHint,
       onClear: () => {
         conversation.current++;
         setMessages([]);

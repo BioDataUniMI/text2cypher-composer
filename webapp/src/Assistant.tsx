@@ -5,6 +5,7 @@ import { Markdown } from "./markdown";
 import type { Change, ChatMessage } from "./types";
 
 const STARTERS = ["What does this pipeline do?", "Is anything missing before I can run it?", "How can I improve this pipeline?"];
+const TUNING_STARTERS = ["Is fine-tuning worth it for me?", "Are these settings right for my examples?", "How do I know if the trained model is better?"];
 
 const show = (v: unknown) => (Array.isArray(v) ? v.join(", ") : v === null || v === undefined || v === "" ? "empty" : v === true ? "on" : v === false ? "off" : String(v));
 
@@ -31,6 +32,7 @@ interface Props {
   waiting: boolean;
   error: string | null;
   hint: string | null;
+  tuning: boolean; // whether the Fine-tuning page is open
   canApply: (changes: Change[]) => boolean;
   onApply: (index: number, undo: boolean) => void;
   onAsk: (text: string) => void;
@@ -39,7 +41,7 @@ interface Props {
   onClose: () => void;
 }
 
-export function Assistant({ model, models, messages, waiting, error, hint, canApply, onApply, onAsk, onClear, onChoose, onClose }: Props) {
+export function Assistant({ model, models, messages, waiting, error, hint, tuning, canApply, onApply, onAsk, onClear, onChoose, onClose }: Props) {
   const [text, setText] = useState("");
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -71,14 +73,14 @@ export function Assistant({ model, models, messages, waiting, error, hint, canAp
       ) : models.length ? (
         <p className="note">The assistant is off. <button className="link" onClick={onChoose}>Turn it on</button></p>
       ) : (
-        <p className="warning">Set a model first: the assistant uses the one that writes your queries. Add a Model or Model endpoint widget and choose a model. Its API key must be set too, if it needs one.</p>
+        <p className="warning">Set a model first: the assistant uses the one that writes your queries. {tuning ? "On the Pipelines page, add" : "Add"} a Model or Model endpoint widget and choose a model. Its API key must be set too, if it needs one.</p>
       )}
       <div className="chat" ref={list} aria-live="polite">
         {model && !messages.length && (
           <>
-            <p>I can explain the app, find what's wrong with your pipeline and suggest how to improve it. You decide whether to apply what I propose.</p>
-            <ul className="starters">{STARTERS.map((s) => <li key={s}><button onClick={() => onAsk(s)}>{s}</button></li>)}</ul>
-            <p className="note">Your messages, the canvas, and the last queries, errors and metrics are sent to the model, and may cost money like any other request. Passwords, keys, addresses and database rows aren't.</p>
+            <p>{tuning ? "I can explain fine-tuning, help you choose the settings and read how a training went." : "I can explain the app, find what's wrong with your pipeline and suggest how to improve it."} You decide whether to apply what I propose.</p>
+            <ul className="starters">{(tuning ? TUNING_STARTERS : STARTERS).map((s) => <li key={s}><button onClick={() => onAsk(s)}>{s}</button></li>)}</ul>
+            <p className="note">Your messages, the canvas, {tuning ? "this page's settings, and the progress and logs of your trainings" : "and the last queries, errors and metrics"} are sent to the model, and may cost money like any other request. Passwords, keys, addresses{tuning ? ", training examples" : ""} and database rows aren't.</p>
             {model.label.startsWith("ft:") && <p className="note">This model was fine-tuned, so it may answer with a query. If it does, choose another one.</p>}
           </>
         )}
@@ -113,7 +115,7 @@ export function AssistantQuestion({ question, isOn, onUse, onKeep, onOff }: { qu
       ) : (
         <>
           <h2>{isOn ? "Assistant's model" : "Turn on the assistant?"}</h2>
-          <p>It explains the app and suggests how to fix or improve your pipeline.{" "}
+          <p>It explains the app and gives advice on your pipelines and trainings.{" "}
             {question.options.length > 1 ? "Choose which of your models should answer." : `It would answer with ${question.options[0].label}.`} Its requests cost money like any other.</p>
           {question.options.length > 1 && <ul>{question.options.map((m) => <li key={m.key}><button onClick={() => onUse(m)}>{m.label}</button></li>)}</ul>}
           <div className="actions">

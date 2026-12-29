@@ -14,14 +14,15 @@ import {
 import { drawCanvas } from "./canvasImage";
 import { GitHubMark, Logo } from "./brand";
 import { Connection as ConnectionPanel } from "./Connection";
-import { FineTuning } from "./FineTuning";
+import { EMPTY_FORM, FineTuning } from "./FineTuning";
 import { Inspector } from "./Inspector";
 import { toPng } from "./png";
 import { download } from "./Results";
 import { saveResult } from "./save";
 import { isFirstVisit, Tutorial } from "./Tutorial";
-import { useAssistant } from "./useAssistant";
-import type { Canvas, Catalog, Models, Params, Pipeline, Run, SavedConnection, WidgetNodeType } from "./types";
+import { applyToForm } from "./tuningForm";
+import { TUNING, useAssistant } from "./useAssistant";
+import type { Canvas, Catalog, Models, Params, Pipeline, Run, SavedConnection, Training, TuningForm, WidgetNodeType } from "./types";
 import { CanvasContext, WidgetIcon, WidgetNode, type Status } from "./WidgetNode";
 
 const nodeTypes = { widget: WidgetNode };
@@ -66,6 +67,8 @@ function Editor({ catalog }: { catalog: Catalog }) {
   const activeBenchmark = useRef<string | null>(null);
   const stopping = useRef(false);
   const [page, setPage] = useState<"pipelines" | "finetuning">("pipelines");
+  const [form, setForm] = useState<TuningForm>(EMPTY_FORM);
+  const [trainings, setTrainings] = useState<Training[]>([]);
   const [tutorial, setTutorial] = useState(isFirstVisit);
   const closeTutorial = useCallback(() => setTutorial(false), []);
   const [wide, setWide] = useState(false);
@@ -286,10 +289,14 @@ function Editor({ catalog }: { catalog: Catalog }) {
   const assistant = useAssistant({
     catalog, nodes, graph, runs, names: captions,
     isStale: (id, r) => pipelines.find((p) => p.generate_id === id)?.code !== r.code,
-    onChange: (changes) => setNodes((all) => all.map((n) => {
-      const mine = changes.filter((c) => c.node_id === n.id);
-      return mine.length ? { ...n, data: { ...n.data, params: { ...n.data.params, ...Object.fromEntries(mine.map((c) => [c.field, c.value])) } } } : n;
-    })),
+    tuning: page === "finetuning" ? form : null, trainings,
+    onChange: (changes) => {
+      setNodes((all) => all.map((n) => {
+        const mine = changes.filter((c) => c.node_id === n.id);
+        return mine.length ? { ...n, data: { ...n.data, params: { ...n.data.params, ...Object.fromEntries(mine.map((c) => [c.field, c.value])) } } } : n;
+      }));
+      setForm((f) => applyToForm(f, changes.filter((c) => c.node_id === TUNING)));
+    },
   });
   const context = useMemo(() => {
     const status = new Map<string, Status>();
@@ -311,7 +318,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
 
   return (
     <CanvasContext.Provider value={context}>
-      <div className={`app ${page} ${node ? "inspecting" : ""} ${wide ? "wide" : ""}`}>
+      <div className={`app ${page} ${node ? "inspecting" : ""} ${wide ? "wide" : ""} ${assistant.open ? "assisted" : ""}`}>
         <header className="topbar">
           <Logo />
           <h1>Text2Cypher-Composer</h1>
@@ -349,7 +356,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
         {assistant.open && <Assistant {...assistant.panel} onClose={() => assistant.setOpen(false)} />}
         {assistant.question && !tutorial && <AssistantQuestion question={assistant.question} {...assistant.answers} />}
         {tutorial && <Tutorial onClose={closeTutorial} />}
-        {page === "finetuning" ? <FineTuning onUse={useTrained} /> : <>
+        {page === "finetuning" ? <FineTuning form={form} setForm={setForm} trainings={trainings} setTrainings={setTrainings} onUse={useTrained} /> : <>
         <nav className="toolbox" aria-label="Widgets">
           {catalog.categories.map((category) => (
             <section key={category}>

@@ -1,24 +1,14 @@
 import { ArrowRight, Download, Play, Square } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
-import { exportChat, getFineTuning, getTrainings, splitDataset, startTraining, stopTraining } from "./api";
+import { useCallback, useEffect, useId, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { describeForm, exportChat, getFineTuning, getTrainings, splitDataset, startTraining, stopTraining } from "./api";
 import { BenchmarkPicker } from "./Benchmark";
 import { Chart } from "./Chart";
 import { buildChart } from "./chartData";
 import { download } from "./Results";
 import { duration } from "./metrics";
-import type { FineTuningInfo, LoRA, Params, Split, Training } from "./types";
+import type { FineTuningInfo, LoRA, Params, Split, Training, TuningForm } from "./types";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-const NUMBERS: [keyof LoRA, string, number, number | "any", string?][] = [
-  ["num_train_epochs", "Epochs", 1, 1, "How many times the model sees every example."],
-  ["learning_rate", "Learning rate", 0, "any"],
-  ["max_length", "Longest example, tokens", 32, 1, "Question and query together: longer ones are cut."],
-  ["per_device_train_batch_size", "Batch size", 1, 1, "Lower it if memory runs out."],
-  ["gradient_accumulation_steps", "Batches per update", 1, 1],
-  ["lora_r", "LoRA rank", 1, 1],
-  ["lora_alpha", "LoRA alpha", 1, 1],
-];
 
 const STATUS: Record<Training["status"], string> = { running: "Running", done: "Done", stopped: "Stopped", failed: "Failed" };
 
@@ -57,26 +47,36 @@ function Item({ training: t, onStop, onUse }: { training: Training; onStop: () =
   );
 }
 
-export function FineTuning({ onUse }: { onUse: (params: Params) => void }) {
+export const EMPTY_FORM: TuningForm = { dataset: "", testPercent: "10", name: "", lora: {} };
+
+interface Props {
+  // kept by the app: the assistant reads them, and they survive a change of page
+  form: TuningForm;
+  setForm: Dispatch<SetStateAction<TuningForm>>;
+  trainings: Training[];
+  setTrainings: (all: Training[]) => void;
+  onUse: (params: Params) => void;
+}
+
+export function FineTuning({ form, setForm, trainings, setTrainings, onUse }: Props) {
   const id = useId();
   const [info, setInfo] = useState<FineTuningInfo | null>(null);
-  const [trainings, setTrainings] = useState<Training[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [dataset, setDataset] = useState("");
-  const [testPercent, setTestPercent] = useState("10");
-  const [name, setName] = useState("");
-  const [lora, setLora] = useState<Record<string, string | boolean>>({});
+  const { dataset, testPercent, name, lora } = form;
+  const change = (values: Partial<TuningForm>) => setForm((f) => ({ ...f, ...values }));
+  const setLora = (values: TuningForm["lora"]) => setForm((f) => ({ ...f, lora: { ...f.lora, ...values } }));
   const [split, setSplit] = useState<Split | null>(null);
   const [starting, setStarting] = useState(false);
 
-  const refresh = useCallback(() => getTrainings().then(setTrainings, (e) => setError(message(e))), []);
+  const refresh = useCallback(() => getTrainings().then(setTrainings, (e) => setError(message(e))), [setTrainings]);
   useEffect(() => {
     refresh();
     getFineTuning().then((i) => {
       setInfo(i);
-      setLora({ ...Object.fromEntries(Object.entries(i.defaults).map(([k, v]) => [k, typeof v === "number" ? String(v) : v])), load_in_4bit: !!i.gpu });
+      const defaults = { ...Object.fromEntries(Object.entries(i.defaults).map(([k, v]) => [k, typeof v === "number" ? String(v) : v])), load_in_4bit: !!i.gpu };
+      setForm((f) => ({ ...f, lora: { ...defaults, ...f.lora } }));
     }, (e) => setError(message(e)));
-  }, [refresh]);
+  }, [refresh, setForm]);
   const running = trainings.some((t) => t.status === "running");
   useEffect(() => {
     if (!running) return;
@@ -114,16 +114,15 @@ export function FineTuning({ onUse }: { onUse: (params: Params) => void }) {
   const start = async () => {
     setStarting(true);
     await attempt(async () => {
-      const values = Object.fromEntries(Object.entries(lora).map(([k, v]) => [k, NUMBERS.some(([n]) => n === k) ? Number(v) : v]));
-      await startTraining({ name, dataset, test_percent: Number(testPercent), training: values as unknown as LoRA });
-      setName("");
+      await startTraining({ name, dataset, test_percent: Number(testPercent), training: describeForm(form).training as unknown as LoRA });
+      change({ name: "" });
       await refresh();
     });
     setStarting(false);
   };
 
   if (!info) return <main className="page"><p className="note">{error ?? "Loading…"}</p></main>;
-  const complete = split && split.train > 0 && name.trim() && String(lora.base_model ?? "").trim() && NUMBERS.every(([k]) => lora[k] !== "");
+  const complete = split && split.train > 0 && name.trim() && String(lora.base_model ?? "").trim() && info.fields.every((f) => lora[f.name] !== "");
   return (
     <main className="page">
       <div className="column">
@@ -145,11 +144,11 @@ export function FineTuning({ onUse }: { onUse: (params: Params) => void }) {
           <h3>Examples</h3>
           <div className="field">
             <label htmlFor={`${id}-data`}>Questions with their queries</label>
-            <BenchmarkPicker id={`${id}-data`} value={dataset} onChange={setDataset} />
+            <BenchmarkPicker id={`${id}-data`} value={dataset} onChange={(dataset) => change({ dataset })} />
           </div>
           <div className="field">
             <label htmlFor={`${id}-test`}>Kept for testing, %</label>
-            <input id={`${id}-test`} type="number" min={0} max={90} value={testPercent} onChange={(e) => setTestPercent(e.target.value)} />
+            <input id={`${id}-test`} type="number" min={0} max={90} value={testPercent} onChange={(e) => change({ testPercent: e.target.value })} />
             <p className="note">Taken from every level, and always the same ones. They become a benchmark.</p>
           </div>
           {split && (
@@ -169,25 +168,25 @@ export function FineTuning({ onUse }: { onUse: (params: Params) => void }) {
           <h3>Training</h3>
           <div className="field">
             <label htmlFor={`${id}-name`}>Name</label>
-            <input id={`${id}-name`} type="text" value={name} autoComplete="off" onChange={(e) => setName(e.target.value)} />
+            <input id={`${id}-name`} type="text" value={name} autoComplete="off" onChange={(e) => change({ name: e.target.value })} />
           </div>
           <div className="field">
             <label htmlFor={`${id}-model`}>Starting model</label>
-            <input id={`${id}-model`} type="text" list={`${id}-models`} spellCheck={false} value={String(lora.base_model ?? "")} onChange={(e) => setLora({ ...lora, base_model: e.target.value })} />
+            <input id={`${id}-model`} type="text" list={`${id}-models`} spellCheck={false} value={String(lora.base_model ?? "")} onChange={(e) => setLora({ base_model: e.target.value })} />
             <datalist id={`${id}-models`}>{info.models.map((m) => <option key={m} value={m} />)}</datalist>
             <p className="note">Hugging Face id or local folder. For Llama models, first accept the license on their page and run huggingface-cli login.</p>
           </div>
           <label className="check">
-            <input type="checkbox" disabled={!info.gpu} checked={!!lora.load_in_4bit} onChange={(e) => setLora({ ...lora, load_in_4bit: e.target.checked })} />
+            <input type="checkbox" disabled={!info.gpu} checked={!!lora.load_in_4bit} onChange={(e) => setLora({ load_in_4bit: e.target.checked })} />
             Load in 4 bits, to use less memory (NVIDIA only)
           </label>
           <details>
             <summary>More settings</summary>
             <div className="fields">
-              {NUMBERS.map(([key, label, min, step, help]) => (
+              {info.fields.map(({ name: key, label, min, max, step, help }) => (
                 <div className="field" key={key}>
                   <label htmlFor={`${id}-${key}`}>{label}</label>
-                  <input id={`${id}-${key}`} type="number" min={min} step={step} value={String(lora[key] ?? "")} onChange={(e) => setLora({ ...lora, [key]: e.target.value })} />
+                  <input id={`${id}-${key}`} type="number" min={min} max={max} step={step ?? 1} value={String(lora[key] ?? "")} onChange={(e) => setLora({ [key]: e.target.value })} />
                   {help && <p className="note">{help}</p>}
                 </div>
               ))}
