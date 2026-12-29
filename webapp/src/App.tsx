@@ -300,6 +300,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
               ))}
             </section>
           ))}
+          <p className="credit">Inspired by <a href="https://orangedatamining.com/" target="_blank" rel="noreferrer">Orange Data Mining</a>, by the University of Ljubljana</p>
         </nav>
         <main className="canvas" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
           {(error ?? compileError) && <p className="banner" role="alert">{error ?? compileError}{error && <button className="small" onClick={() => setError(null)}>Close</button>}</p>}

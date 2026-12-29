@@ -1260,3 +1260,12 @@ prompt template, plugged into the same schema/RAG/validation/rescue machinery ev
 technique shares) is the most natural contribution. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for the step-by-step guide, including how to propose it and
 open a pull request if you don't already have push access to this repository.
+
+## Acknowledgements
+
+The web app's visual interface is inspired by [Orange Data Mining](https://orangedatamining.com/),
+developed by the Bioinformatics Lab at the University of Ljubljana, Slovenia, with the open source
+community. It doesn't use Orange's code.
+
+> Demšar et al. (2013). Orange: Data Mining Toolbox in Python. *Journal of Machine Learning
+> Research*, 14, 2349–2353.

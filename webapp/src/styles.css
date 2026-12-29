@@ -51,6 +51,9 @@ button.icon { padding: 6px; border-color: transparent; background: none; }
 .toolbox .widget-icon { width: 26px; height: 26px; }
 .toolbox svg.lucide { width: 14px; height: 14px; }
 
+.credit { position: sticky; bottom: -10px; margin: 12px -10px -10px; padding: 8px 14px; background: var(--panel); border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.credit a { color: var(--accent); }
+
 .widget-icon { display: grid; place-items: center; border-radius: 50%; width: 32px; height: 32px; flex: none; }
 .category-input { background: #fde3c4; color: #7a4100; }
 .category-schema { background: #cfeee4; color: #05604c; }
