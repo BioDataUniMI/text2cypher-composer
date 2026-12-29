@@ -416,3 +416,97 @@ def test_command_listens_on_this_computer_only():
 def test_command_explains_a_missing_extra():
     with patch.dict("sys.modules", {"uvicorn": None}), pytest.raises(SystemExit, match=r"text2cypher-composer\[webapp\]"):
         cli.main(["--no-browser"])
+
+
+ENDPOINT = ("endpoint", {"base_url": "http://localhost:1/v1", "model": "llama", "api_key": "k3y"})
+LOCAL = ("local_model", {"model_id": "org/model"})
+
+
+def test_endpoint_model_is_built_and_labelled(client):
+    result = Text2CypherResult(
+        question="q", technique="vanilla", model="EndpointModel", cypher="c", initial_cypher="c", prompt=[], executed=True,
+    )
+    with patch.object(server, "connect"), patch.object(server, "run", return_value=result) as fake_run:
+        response = client.post("/api/run", json={"graph": graph({"m": ENDPOINT}), "generate_id": "g"})
+    model = fake_run.call_args.kwargs["model"]
+    assert (model.model_name, model.openai_api_base) == ("llama", "http://localhost:1/v1")
+    assert response.json()["result"]["model"] == "llama"
+
+
+def test_model_export_has_no_key():
+    nodes = {"m": ENDPOINT, "re": ("rescue", {}), "v": ("verification", {}), "m2": ("endpoint", {"model": "judge"})}
+    code = to_python(compile_one(nodes, ["g>re", "re>v", "m2>v"]))
+    compile(code, "export", "exec")
+    assert "k3y" not in code
+    assert "api_key=os.environ['MODEL_API_KEY']" in code
+    assert "verification_model=verification_model" in code
+    assert code.count("import load_endpoint_model") == 1
+
+
+@pytest.mark.parametrize(
+    "params, expected",
+    [
+        ({}, {"loader": "load_local_model", "model_id": "org/model", "prompt_format": "auto", "trust_remote_code": False, "max_new_tokens": 512}),
+        (
+            {"adapter_path": "/a"},
+            {"loader": "load_finetuned_model", "base_model": "org/model", "adapter_path": "/a", "load_in_4bit": False, "max_new_tokens": 512},
+        ),
+    ],
+)
+def test_local_model_uses_the_right_loader(params, expected):
+    import text2cypher_composer
+
+    spec = compile_one({"m": ("local_model", {**LOCAL[1], **params})}).model
+    assert spec == expected
+    inspect.signature(getattr(text2cypher_composer, spec["loader"])).bind(**{k: v for k, v in spec.items() if k != "loader"})
+
+
+@pytest.mark.parametrize(
+    "nodes, edges, node_id",
+    [
+        ({"m": ("endpoint", {})}, [], "m"),
+        ({"m": ("endpoint", {"model": "x", "base_url": "file:///etc"})}, [], "m"),
+        ({"m": ("local_model", {})}, [], "m"),
+        ({"m": LOCAL, "s": ("schema", {"schema_mode": "llm_pruning"})}, SCHEMA_EDGES, "s"),
+        ({"m": LOCAL, "re": ("rescue", {}), "v": ("verification", {})}, ["g>re", "re>v"], "v"),
+        ({"m": LOCAL, **RAG, "j": ("rag_judge", {})}, ["d>r", "r>j", "j>g"], "j"),
+    ],
+)
+def test_unusable_models_are_reported(nodes, edges, node_id):
+    assert node_id in [i for i, _ in messages(compile_one(nodes, edges))]
+
+
+def test_local_models_can_be_helped_by_others():
+    nodes = {
+        "m": LOCAL, "re": ("rescue", {}), "v": ("verification", {}), "m2": ("model", {}),
+        **RAG, "j": ("rag_judge", {"rag_judge_method": "text"}),
+    }
+    assert compile_one(nodes, ["g>re", "re>v", "m2>v", "d>r", "r>j", "j>g"]).issues == []
+
+
+def test_endpoint_models_are_listed(client, monkeypatch):
+    import httpx
+
+    from text2cypher_composer.webapp import models
+
+    calls = []
+
+    def get(url, headers):
+        calls.append((url, headers))
+        return {"data": [{"id": "b"}, {"id": "a"}]}
+
+    monkeypatch.setattr(models, "_get", get)
+    ask = lambda **body: client.post("/api/endpoint-models", json=body).json()  # noqa: E731
+    assert ask(base_url="http://h/v1/") == {"models": ["a", "b"], "error": None}
+    ask(base_url="http://h/v1", api_key="k")
+    assert calls == [("http://h/v1/models", {}), ("http://h/v1/models", {"Authorization": "Bearer k"})]
+    assert ask(base_url="file:///etc")["error"]
+    monkeypatch.setattr(models, "_get", MagicMock(side_effect=httpx.ConnectError("no")))
+    assert "running" in ask(base_url="http://h/v1")["error"]
+
+
+def test_secrets_are_private():
+    for widget in WIDGETS:
+        for f in widget["fields"]:
+            if f["kind"] == "password" or f["name"] == "trust_remote_code":
+                assert f["private"] is True

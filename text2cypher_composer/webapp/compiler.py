@@ -8,12 +8,19 @@ one pipeline.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Union
 
 from pydantic import BaseModel, Field
 
 from ..techniques import SchemaMode, Technique
 from .catalog import COMPONENT_MODES, NLP_MODES, PRUNING_MODES, WIDGETS_BY_TYPE
+
+
+# a provider's model id, or the arguments of the function in "loader"
+ModelSpec = Union[str, Dict[str, Any]]
+
+# `run()` arguments that hold a model
+MODEL_OPTIONS = ("rag_judge_model", "verification_model")
 
 
 class Node(BaseModel):
@@ -43,7 +50,7 @@ class Pipeline:
     """One compiled pipeline.
 
     `options` are plain-valued `run()` arguments; the arguments that need an object built
-    (database, dataset, spaCy pipeline, IE engine) are kept as plain descriptions.
+    (database, dataset, models, spaCy pipeline, IE engine) are kept as plain descriptions.
     """
 
     generate_id: str
@@ -51,7 +58,7 @@ class Pipeline:
     issues: List[Issue] = field(default_factory=list)
     technique: Optional[str] = None
     question: str = ""
-    model: str = ""
+    model: ModelSpec = ""
     database: Dict[str, str] = field(default_factory=dict)
     dataset: Optional[Dict[str, Any]] = None
     spacy_model: Optional[str] = None
@@ -126,7 +133,7 @@ class _Compiler:
             if not p.question:
                 p.issues.append(Issue(inputs["question"].id, "Write a question."))
         if "model" in inputs:
-            p.model = self._model_id(p, inputs["model"]) or ""
+            p.model = self._model(p, inputs["model"])
         if "database" in inputs:
             p.database = self._database(inputs["database"])
         if "schema" in inputs:
@@ -141,13 +148,52 @@ class _Compiler:
         }[("schema" in inputs, "examples" in inputs)].value
 
         self._retry_chain(p, generate)
+        self._check_structured_output(p, generate)
         return p
 
-    def _model_id(self, p: Pipeline, node: Node) -> Optional[str]:
-        model = self._param(node, "model")
-        if not model:
+    def _check_structured_output(self, p: Pipeline, generate: Node) -> None:
+        """Local models only write text: they can't fill in the forms some steps ask for."""
+
+        def is_local(spec: ModelSpec) -> bool:
+            return isinstance(spec, dict) and spec["loader"] != "load_endpoint_model"
+
+        def report(type: str, message: str) -> None:
+            for node_id in p.node_ids:
+                if self.nodes[node_id].type == type:
+                    p.issues.append(Issue(node_id, message))
+
+        if p.options.get("schema_mode") == SchemaMode.LLM_PRUNING.value and is_local(p.model):
+            report("schema", "Mode llm_pruning doesn't work with a Local model.")
+        if p.options.get("self_verification") and is_local(p.options.get("verification_model", p.model)):
+            report("verification", "Self-verification doesn't work with a Local model: connect another one to it.")
+        judge = p.options.get("rag_judge_model", p.model)
+        if p.options.get("rag_judge") and p.options.get("rag_judge_method") != "text" and is_local(judge):
+            report("rag_judge", "With a Local model, set RAG judge's answer format to text.")
+
+    def _model(self, p: Pipeline, node: Node) -> ModelSpec:
+        def get(*names: str) -> Dict[str, Any]:
+            values = {name: self._param(node, name) for name in names}
+            return {k: v for k, v in values.items() if v is not None}
+
+        if node.type == "endpoint":
+            spec = {"loader": "load_endpoint_model", **get("model", "base_url", "api_key", "max_tokens")}
+            if not str(spec.get("base_url", "")).startswith(("http://", "https://")):
+                p.issues.append(Issue(node.id, "The address must start with http:// or https://."))
+            chosen = "model" in spec
+        elif node.type == "local_model":
+            chosen = bool(self._param(node, "model_id"))
+            if self._param(node, "adapter_path") and self._param(node, "adapter_from") == "finetune_lora":
+                values = get("model_id", "adapter_path", "load_in_4bit", "max_new_tokens")
+                spec = {"loader": "load_finetuned_model", "base_model": values.pop("model_id", ""), **values}
+            else:
+                names = ("model_id", "adapter_path", "prompt_format", "trust_remote_code", "revision", "max_new_tokens")
+                spec = {"loader": "load_local_model", **get(*names)}
+        else:
+            chosen = bool(self._param(node, "model"))
+            spec = self._param(node, "model") or ""
+        if not chosen:
             p.issues.append(Issue(node.id, "Choose a model."))
-        return model
+        return spec
 
     def _database(self, node: Node) -> Dict[str, str]:
         values = {k: self._param(node, k) for k in ("uri", "username", "password", "database")}
@@ -205,7 +251,7 @@ class _Compiler:
             if value is not None and value != spec["default"]:
                 p.options[spec["name"]] = value
         if "model" in inputs:
-            p.options["rag_judge_model"] = self._model_id(p, inputs["model"])
+            p.options["rag_judge_model"] = self._model(p, inputs["model"])
 
     def _retry_chain(self, p: Pipeline, generate: Node) -> None:
         """Follow the Retry widgets downstream of `generate`, up to the Output ones."""
@@ -257,7 +303,7 @@ class _Compiler:
             if criteria:
                 p.options["verification_criteria"] = criteria
             if "model" in inputs:
-                p.options["verification_model"] = self._model_id(p, inputs["model"])
+                p.options["verification_model"] = self._model(p, inputs["model"])
 
     def _check_retries(self, p: Pipeline, chain: List[Node]) -> None:
         """The combinations `run()` rejects, reported on the widget that causes them."""
@@ -293,12 +339,28 @@ def run_options(pipeline: Pipeline) -> Dict[str, Any]:
 
 
 def to_python(pipeline: Pipeline) -> str:
-    """The script equivalent to `pipeline`. The password is never written out."""
+    """The script equivalent to `pipeline`. Passwords and keys are never written out."""
     imports = ["run", "show"]
     lines: List[str] = []
+    uses_env = False
+
+    def model(spec: ModelSpec, name: str) -> str:
+        """The expression for `spec`, after writing the lines that load it."""
+        nonlocal uses_env
+        if isinstance(spec, str):
+            return repr(spec)
+        values = {k: repr(v) for k, v in spec.items() if k != "loader"}
+        if "api_key" in values:
+            values["api_key"] = "os.environ['MODEL_API_KEY']"
+            uses_env = True
+        if spec["loader"] not in imports:
+            imports.insert(0, spec["loader"])
+        lines.append(f"{name} = {spec['loader']}({', '.join(f'{k}={v}' for k, v in values.items())})")
+        return name
+
     args: List[str] = [
         f"input_NL={pipeline.question!r}",
-        f"model={pipeline.model!r}",
+        f"model={model(pipeline.model, 'model')}",
     ]
     database = [f"    {k!r}: {v!r}," for k, v in pipeline.database.items() if k != "password"]
     if "password" in pipeline.database:
@@ -321,10 +383,11 @@ def to_python(pipeline: Pipeline) -> str:
     if pipeline.uses_ie_engine:
         imports.append("schemalink_ie_engine")
         args.append("ie_engine=schemalink_ie_engine()")
-    args += [f"{k}={v!r}" for k, v in run_options(pipeline).items()]
+    for key, value in run_options(pipeline).items():
+        args.append(f"{key}={model(value, key) if key in MODEL_OPTIONS else repr(value)}")
 
     header = []
-    if "password" in pipeline.database:
+    if "password" in pipeline.database or uses_env:
         header += ["import os", ""]
     if pipeline.spacy_model:
         header += ["import spacy"]

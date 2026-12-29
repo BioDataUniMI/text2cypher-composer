@@ -11,7 +11,7 @@ const widget = (type: string, output: string | null, required: string[] = [], op
 const widgets: Widgets = new Map([
   widget("question", "question"),
   widget("model", "model"),
-  widget("neo4j", "database", [], [], [{ name: "uri", kind: "text" }, { name: "password", kind: "password" }]),
+  widget("neo4j", "database", [], [], [{ name: "uri", kind: "text" }, { name: "password", kind: "password", private: true }]),
   widget("dataset", "dataset"),
   widget("schema", "schema", ["database"]),
   widget("retriever", "examples", ["dataset"]),
@@ -62,6 +62,12 @@ test("files that aren't pipelines are refused, invalid connections dropped", () 
   const data = JSON.parse(serialize(canvas(), widgets));
   data.edges.push({ source: "s", target: "db" }, { source: "gone", target: "s" });
   expect(deserialize(JSON.stringify(data), widgets).edges).toHaveLength(1);
+});
+
+test("private settings written into a file by hand are ignored", () => {
+  const data = JSON.parse(serialize(canvas(), widgets));
+  data.nodes[0].params.password = "planted";
+  expect(deserialize(JSON.stringify(data), widgets).nodes[0].data.params).toEqual({ uri: "bolt://x" });
 });
 
 test("the examples only use valid connections", () => {

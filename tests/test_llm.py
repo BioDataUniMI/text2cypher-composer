@@ -6,6 +6,7 @@ from text2cypher_composer.llm import (
     REASONING_MAX_TOKENS,
     is_openai_reasoning_model,
     llm_backend_for,
+    load_endpoint_model,
     resolve_model,
     resolve_pruning_model,
 )
@@ -56,3 +57,22 @@ def test_openai_parameters_follow_the_model_family(monkeypatch, model, reasoning
     assert payload.get("temperature") == temperature
     assert ("stop" in payload) is not reasoning
     assert is_openai_reasoning_model(model) is reasoning
+
+
+def test_endpoint_model_never_sends_the_openai_key(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-private")
+    model = load_endpoint_model("llama3.1:8b", "http://localhost:11434/v1")
+    assert model.openai_api_key.get_secret_value() == "not-needed"
+    payload = model._get_request_payload("hi")
+    assert payload["temperature"] == 0 and payload["stop"]
+    assert "stop" not in load_endpoint_model("gpt-5.5", "https://x/v1")._get_request_payload("hi")
+    assert resolve_model(model) is model and resolve_pruning_model(model) is model
+
+
+def test_endpoint_model_drops_the_reasoning():
+    answer = {
+        "id": "1", "object": "chat.completion", "created": 1, "model": "m",
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "<think>hm</think>\nRETURN 1"}}],
+    }
+    result = load_endpoint_model("m", "http://x/v1")._create_chat_result(answer)
+    assert result.generations[0].message.content == result.generations[0].text == "RETURN 1"

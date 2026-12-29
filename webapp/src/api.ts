@@ -33,6 +33,9 @@ export const getModels = () => request<Models>("/api/models");
 interface QueryResult { cypher: string; rows: Row[] }
 export const compare = (a: QueryResult, b: QueryResult) => request<Comparison>("/api/compare", { a, b });
 
+export const getEndpointModels = (baseUrl: string, apiKey: string) =>
+  request<{ models: string[]; error: string | null }>("/api/endpoint-models", { base_url: baseUrl, api_key: apiKey });
+
 export const compile = (graph: Graph) => request<{ pipelines: Pipeline[] }>("/api/compile", graph);
 
 export const run = (graph: Graph, generateId: string) =>

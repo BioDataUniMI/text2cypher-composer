@@ -6,7 +6,7 @@ export type Row = Record<string, unknown>;
 export interface Field {
   name: string;
   label: string;
-  kind: "text" | "textarea" | "password" | "number" | "boolean" | "select" | "multiselect" | "column" | "model";
+  kind: "text" | "textarea" | "password" | "number" | "boolean" | "select" | "multiselect" | "column" | "model" | "endpoint_model";
   default: unknown;
   options?: string[];
   placeholder?: string;
@@ -14,6 +14,7 @@ export interface Field {
   min?: number;
   max?: number;
   step?: number;
+  private?: boolean;
   show_if?: Record<string, string[]>;
 }
 
@@ -33,6 +34,7 @@ export interface Catalog {
   categories: string[];
   widgets: Widget[];
   api_keys: Record<string, boolean>;
+  can_run_local_models: boolean;
 }
 
 export interface Models {

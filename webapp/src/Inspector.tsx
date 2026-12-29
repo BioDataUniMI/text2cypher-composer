@@ -1,5 +1,6 @@
 import { Maximize2, Minimize2, Trash2 } from "lucide-react";
-import { useId } from "react";
+import { useEffect, useId, useState } from "react";
+import { getEndpointModels } from "./api";
 import { columnNames, flatten } from "./chartData";
 import { Compare } from "./Compare";
 import { CopyButton, Results } from "./Results";
@@ -25,11 +26,47 @@ function ModelSelect({ id, value, models, fallback, onChange }: { id: string; va
   );
 }
 
-function FieldInput({ field, value, columns, models, onChange }: { field: Field; value: unknown; columns: string[]; models: Models | null; onChange: (v: unknown) => void }) {
+/** A menu of what the server offers, or a text box when it can't tell. */
+function EndpointModel({ id, value, baseUrl, apiKey, onChange }: { id: string; value: string; baseUrl: string; apiKey: string; onChange: (v: string) => void }) {
+  const [found, setFound] = useState<{ models: string[]; error: string | null } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setFound(null);
+    const timer = setTimeout(() => {
+      getEndpointModels(baseUrl, apiKey).then((r) => current && setFound(r), (e) => current && setFound({ models: [], error: String(e.message) }));
+    }, 500);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [baseUrl, apiKey, attempt]);
+  return (
+    <>
+      {found?.models.length ? (
+        <select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
+          {!found.models.includes(value) && <option value={value}>{value ? `${value} (not in the list)` : "Choose a model"}</option>}
+          {found.models.map((m) => <option key={m}>{m}</option>)}
+        </select>
+      ) : (
+        <input id={id} type="text" value={value} placeholder="llama3.1:8b" autoComplete="off" spellCheck={false} onChange={(e) => onChange(e.target.value)} />
+      )}
+      {!found && <p className="note">Asking the server for its models…</p>}
+      {found && !found.models.length && (
+        <p className="warning">{found.error ?? "The server has no models yet."} <button className="small" onClick={() => setAttempt(attempt + 1)}>Try again</button></p>
+      )}
+    </>
+  );
+}
+
+function FieldInput({ field, value, columns, models, params, onChange }: { field: Field; params: Params; value: unknown; columns: string[]; models: Models | null; onChange: (v: unknown) => void }) {
   const id = useId();
   if (field.kind === "boolean") {
     return (
-      <label className="check"><input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} />{field.label}</label>
+      <div>
+        <label className="check"><input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} />{field.label}</label>
+        {field.help && <p className="note">{field.help}</p>}
+      </div>
     );
   }
   if (field.kind === "multiselect") {
@@ -55,6 +92,8 @@ function FieldInput({ field, value, columns, models, onChange }: { field: Field;
         <textarea id={id} rows={3} value={text} placeholder={field.placeholder} onChange={(e) => onChange(e.target.value)} />
       ) : field.kind === "model" ? (
         <ModelSelect id={id} value={text} models={models} fallback={field.options ?? []} onChange={onChange} />
+      ) : field.kind === "endpoint_model" ? (
+        <EndpointModel id={id} value={text} baseUrl={String(params.base_url ?? "http://localhost:11434/v1")} apiKey={String(params.api_key ?? "")} onChange={onChange} />
       ) : field.kind === "select" || field.kind === "column" ? (
         <select id={id} value={text} onChange={(e) => onChange(e.target.value)}>
           {field.kind === "column" && <option value="">Automatic</option>}
@@ -118,8 +157,11 @@ export function Inspector({ node, widget, catalog, models, pipelines, runs, name
       <p className="note">{widget.description}</p>
       {issues.map((m) => <p className="warning" key={m}>{m}</p>)}
       {key && !catalog.api_keys[key] && <p className="warning">{key} isn't set. Set it in the terminal, then restart the app.</p>}
+      {node.data.type === "local_model" && !catalog.can_run_local_models && (
+        <p className="warning">Local models need more packages: pip install "text2cypher-composer[finetune]", then restart the app.</p>
+      )}
       {visible.map((f) => (
-        <FieldInput key={f.name} field={f} value={valueOf(f)} columns={columns} models={models} onChange={(v) => onChange({ ...params, [f.name]: v })} />
+        <FieldInput key={f.name} field={f} value={valueOf(f)} columns={columns} models={models} params={params} onChange={(v) => onChange({ ...params, [f.name]: v })} />
       ))}
       {code && <div className="toolbar"><CopyButton text={code} label="Copy as Python" /></div>}
       {node.data.type === "compare" && mine.filter(([, r]) => r.error).map(([id, r]) => <p className="error" key={id}>{names.get(id)}: {r.error}</p>)}

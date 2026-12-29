@@ -24,9 +24,12 @@ FALLBACK_MODELS = ["gpt-4o", "gpt-4o-mini", "claude-sonnet-5", "gemini-2.5-flash
 
 
 def _field(name: str, label: str, kind: str, default: Any = None, **extra: Any) -> Dict[str, Any]:
-    """`kind` is one of text, textarea, password, number, boolean, select, multiselect, column, model.
+    """`kind` is one of text, textarea, password, number, boolean, select, multiselect, column, model,
+    endpoint_model.
 
-    A "column" is one of the last result's columns, a "model" one of the providers' models.
+    A "column" is one of the last result's columns, a "model" one of the providers' models,
+    an "endpoint_model" one of those served at the widget's `base_url`. Fields marked `private` are
+    never saved: secrets, and choices that a pipeline received from someone else mustn't make.
     """
     return {"name": name, "label": label, "kind": kind, "default": default, **extra}
 
@@ -70,7 +73,7 @@ WIDGETS: List[Dict[str, Any]] = [
         fields=[
             _field("uri", "URI", "text", "", placeholder="neo4j+s://host:7687"),
             _field("username", "Username", "text", ""),
-            _field("password", "Password", "password", "", help="Never saved with the pipeline."),
+            _field("password", "Password", "password", "", private=True, help="Never saved with the pipeline."),
             _field("database", "Database", "text", ""),
         ],
     ),
@@ -79,6 +82,42 @@ WIDGETS: List[Dict[str, Any]] = [
         "The LLM to use. API keys are read from the environment the app was started in.",
         output="model",
         fields=[_field("model", "Model id", "model", "gpt-4o-mini", options=FALLBACK_MODELS)],
+    ),
+    _widget(
+        "endpoint", "Model endpoint", "Input",
+        "A model behind an OpenAI-compatible API: Ollama, LM Studio, vLLM, llama.cpp, OpenRouter, Azure and others.",
+        output="model",
+        fields=[
+            _field(
+                "base_url", "Address", "text", "http://localhost:11434/v1",
+                help="Usually ends in /v1. Ollama: port 11434, LM Studio: 1234, vLLM: 8000, llama.cpp: 8080.",
+            ),
+            _field("api_key", "API key", "password", "", private=True, help="Only if the server wants one. Never saved."),
+            _field("model", "Model", "endpoint_model", ""),
+            _field("max_tokens", "Longest answer, tokens", "number", 1024, min=1, help="Raise it for reasoning models."),
+        ],
+    ),
+    _widget(
+        "local_model", "Local model", "Input",
+        "A Hugging Face model run by the app itself, on the computer it was started on. "
+        "It needs a GPU to be fast, and time to load on its first run.",
+        output="model",
+        fields=[
+            _field("model_id", "Model", "text", "", placeholder="Qwen/Qwen2.5-Coder-1.5B-Instruct", help="Hugging Face id or local folder."),
+            _field("adapter_path", "LoRA adapter", "text", "", placeholder="/path/to/adapter", help="Optional folder."),
+            _field(
+                "adapter_from", "Adapter trained with", "select", "finetune_lora", options=["finetune_lora", "other"],
+                help="Only used with an adapter: finetune_lora ones are loaded with load_finetuned_model.",
+            ),
+            _field("load_in_4bit", "Load in 4 bits (NVIDIA only)", "boolean", False, show_if={"adapter_from": ["finetune_lora"]}),
+            _field("prompt_format", "Prompt format", "select", "auto", options=["auto", "chat", "plain"]),
+            _field("max_new_tokens", "Longest answer, tokens", "number", 512, min=1),
+            _field(
+                "trust_remote_code", "Allow code from the model's repository", "boolean", False, private=True,
+                help="Runs Python code downloaded with the model: read it first. Never saved.",
+            ),
+            _field("revision", "Revision", "text", "", help="Branch, tag or commit. Empty: the latest."),
+        ],
     ),
     _widget(
         "dataset", "RAG dataset", "Input", "An already indexed dataset of question/Cypher examples.",

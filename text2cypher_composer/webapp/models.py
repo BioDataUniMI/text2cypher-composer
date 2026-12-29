@@ -6,9 +6,12 @@ import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from typing import Any, Callable, Dict, List, Tuple
 
 import httpx
+
+import text2cypher_composer
 
 Groups = List[Dict[str, Any]]
 
@@ -65,6 +68,7 @@ PROVIDERS: Dict[str, Tuple[str, Callable[[str], Groups]]] = {
 
 _cache: Dict[str, Groups] = {}
 _lock = threading.Lock()
+_load_lock = threading.Lock()
 
 
 def list_models() -> Dict[str, Any]:
@@ -86,3 +90,41 @@ def list_models() -> Dict[str, Any]:
     with _lock, ThreadPoolExecutor(len(PROVIDERS)) as pool:
         results = list(pool.map(fetch, names))
     return {"groups": [g for groups, _ in results for g in groups], "errors": [e for _, errors in results for e in errors]}
+
+
+def list_endpoint_models(base_url: str, api_key: str = "") -> Dict[str, Any]:
+    """The models an OpenAI-compatible server offers, or why they can't be listed."""
+    if not base_url.startswith(("http://", "https://")):
+        return {"models": [], "error": "The address must start with http:// or https://."}
+    try:
+        data = _get(base_url.rstrip("/") + "/models", {"Authorization": f"Bearer {api_key}"} if api_key else {})
+        return {"models": sorted(str(m["id"]) for m in data["data"]), "error": None}
+    except httpx.ConnectError:
+        reason = "Nothing answers at this address. Is the server running?"
+    except httpx.HTTPStatusError as e:
+        code = e.response.status_code
+        reason = "The server wants a valid API key." if code in (401, 403) else f"The server answered with error {code}."
+    except Exception as e:  # not an OpenAI-compatible answer, a timeout, ...
+        reason = f"The server didn't list its models ({type(e).__name__})."
+    return {"models": [], "error": reason}
+
+
+@lru_cache(maxsize=2)  # local models are large: enough to compare two
+def _load(items: Tuple[Tuple[str, Any], ...]) -> Any:
+    options = dict(items)
+    return getattr(text2cypher_composer, options.pop("loader"))(**options)
+
+
+def load_model(spec: Any) -> Any:
+    """The object `run()` needs for a compiled model: ids are left for `run()` to resolve."""
+    if isinstance(spec, str):
+        return spec
+    with _load_lock:
+        return _load(tuple(sorted(spec.items())))
+
+
+def model_label(spec: Any) -> str:
+    if isinstance(spec, str):
+        return spec
+    name = str(spec.get("model") or spec.get("model_id") or spec.get("base_model"))
+    return f"{name} + {os.path.basename(str(spec['adapter_path']).rstrip('/'))}" if "adapter_path" in spec else name

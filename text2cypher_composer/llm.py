@@ -1,5 +1,5 @@
 import re
-from typing import Union
+from typing import Any, Optional, Union
 
 from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
@@ -130,4 +130,43 @@ def resolve_pruning_model(model: ModelLike) -> Runnable:
     raise TypeError(
         "`model` must be an OpenAI/Anthropic/Google/DeepSeek model id (str) or a "
         "LangChain-compatible chat model / Runnable instance."
+    )
+
+
+class EndpointModel(ChatOpenAI):
+    """A chat model behind an OpenAI-compatible endpoint. See `load_endpoint_model`."""
+
+    def _create_chat_result(self, response: Any, generation_info: Optional[dict] = None) -> Any:
+        # Some servers return a reasoning model's thoughts as part of the answer.
+        result = super()._create_chat_result(response, generation_info)
+        for generation in result.generations:
+            content = generation.message.content
+            if isinstance(content, str) and "</think>" in content:
+                generation.message.content = content.rsplit("</think>", 1)[1].strip()
+                generation.text = generation.message.content
+        return result
+
+
+def load_endpoint_model(
+    model: str,
+    base_url: str,
+    api_key: Optional[str] = None,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+) -> EndpointModel:
+    """A model served by an OpenAI-compatible endpoint, as a `Runnable` for `run(model=...)`.
+
+    Covers local servers (Ollama, LM Studio, vLLM, llama.cpp) and hosted ones (OpenRouter,
+    Groq, Together, Azure OpenAI's v1 API, ...).
+
+    Args:
+        model: the model's name on that server, e.g. "llama3.1:8b".
+        base_url: the API's address, up to and including the version, e.g.
+            "http://localhost:11434/v1" for Ollama.
+        api_key: the server's key, if it wants one. `OPENAI_API_KEY` is never sent in its place.
+        max_tokens: limit on the answer's length. Raise it for reasoning models, whose
+            hidden reasoning counts too.
+    """
+    options: dict = {} if is_openai_reasoning_model(model) else {"temperature": 0, "stop": STOP_SEQUENCES}
+    return EndpointModel(
+        model=model, base_url=base_url, api_key=api_key or "not-needed", max_tokens=max_tokens, **options
     )

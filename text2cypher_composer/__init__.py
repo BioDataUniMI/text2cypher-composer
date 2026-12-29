@@ -25,6 +25,7 @@ from .finetuning import (
     finetune_lora,
     load_finetuned_model,
 )
+from .llm import load_endpoint_model
 from .local_models import LocalModel, detect_prompt_format, load_local_model
 from .metrics import (
     coverage_similarity,
@@ -138,6 +139,7 @@ __all__ = [
     "build_prompt_completion_pairs",
     "finetune_lora",
     "load_finetuned_model",
+    "load_endpoint_model",
     "load_local_model",
     "LocalModel",
     "detect_prompt_format",

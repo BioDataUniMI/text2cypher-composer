@@ -1,6 +1,6 @@
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import {
-  Bot, ChartColumn, ClipboardCheck, Code, Columns2, Database, FileText, FolderOpen, Layers, LifeBuoy, MessageCircleQuestion,
+  Bot, ChartColumn, ClipboardCheck, Code, Columns2, Database, FileText, FolderOpen, Layers, LifeBuoy, MessageCircleQuestion, Cpu, Server,
   Network, Scale, Search, ShieldCheck, Sparkles, Table, TrendingUp, type LucideIcon,
 } from "lucide-react";
 import { createContext, useContext } from "react";
@@ -8,7 +8,7 @@ import type { Widgets } from "./canvas";
 import type { WidgetNodeType } from "./types";
 
 const ICONS: Record<string, LucideIcon> = {
-  question: MessageCircleQuestion, neo4j: Database, model: Bot, dataset: FolderOpen, schema: Network, retriever: Search,
+  question: MessageCircleQuestion, neo4j: Database, model: Bot, endpoint: Server, local_model: Cpu, dataset: FolderOpen, schema: Network, retriever: Search,
   rag_judge: Scale, generate: Sparkles, rescue: LifeBuoy, cascade: Layers, adaptive_rag: TrendingUp,
   verification: ShieldCheck, prompt_view: FileText, cypher_view: Code, table_view: Table, chart_view: ChartColumn,
   validation_view: ClipboardCheck, compare: Columns2,

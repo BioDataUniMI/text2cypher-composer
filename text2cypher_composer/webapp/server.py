@@ -9,6 +9,7 @@ import threading
 import time
 from collections import OrderedDict
 from functools import lru_cache
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
@@ -24,8 +25,8 @@ from ..core import run
 from ..rag import RAGDataset
 from .catalog import CATEGORIES, WIDGETS
 from .compare import compare_results
-from .compiler import Graph, Pipeline, compile_graph, run_options, to_python
-from .models import PROVIDERS, list_models
+from .compiler import MODEL_OPTIONS, Graph, Pipeline, compile_graph, run_options, to_python
+from .models import PROVIDERS, list_endpoint_models, list_models, load_model, model_label
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_ROWS = 5000
@@ -37,6 +38,11 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 class RunRequest(BaseModel):
     graph: Graph
     generate_id: str
+
+
+class Endpoint(BaseModel):
+    base_url: str
+    api_key: str = ""
 
 
 class QueryResult(BaseModel):
@@ -94,7 +100,7 @@ def load_spacy(name: str) -> Any:
 
 def execute(pipeline: Pipeline) -> Any:
     """Build the objects `pipeline` describes and hand everything to `run()`."""
-    kwargs = run_options(pipeline)
+    kwargs = {k: load_model(v) if k in MODEL_OPTIONS else v for k, v in run_options(pipeline).items()}
     if pipeline.dataset is not None:
         settings = dict(pipeline.dataset)
         root = Path(settings.pop("root")).expanduser()
@@ -112,7 +118,7 @@ def execute(pipeline: Pipeline) -> Any:
         kwargs["ie_engine"] = schemalink_ie_engine()
     return run(
         input_NL=pipeline.question,
-        model=pipeline.model,
+        model=load_model(pipeline.model),
         database=connect(pipeline.database),
         technique=pipeline.technique,
         **kwargs,
@@ -178,12 +184,17 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
         return {
             "categories": CATEGORIES,
             "widgets": WIDGETS,
+            "can_run_local_models": all(find_spec(m) for m in ("torch", "transformers", "peft")),
             "api_keys": {name: bool(os.environ.get(name)) for name in PROVIDERS},
         }
 
     @app.get("/api/models")
     def models() -> Dict[str, Any]:
         return list_models()
+
+    @app.post("/api/endpoint-models")
+    def endpoint_models(endpoint: Endpoint) -> Dict[str, Any]:
+        return list_endpoint_models(endpoint.base_url.strip(), endpoint.api_key)
 
     @app.post("/api/compile")
     def compile_(graph: Graph) -> Dict[str, Any]:
@@ -201,7 +212,8 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
             result = execute(pipeline)
         except Exception as e:  # anything can fail here: LLM provider, Neo4j, missing extras
             raise HTTPException(502, f"{type(e).__name__}: {e}") from e
-        return {"result": serialize_result(result), "seconds": round(time.perf_counter() - started, 2)}
+        data = {**serialize_result(result), "model": model_label(pipeline.model)}
+        return {"result": data, "seconds": round(time.perf_counter() - started, 2)}
 
     @app.post("/api/compare")
     def compare(request: CompareRequest) -> Dict[str, Any]:

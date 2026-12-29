@@ -23,7 +23,7 @@ export function canConnect(widgets: Widgets, sourceType: string, targetType: str
 /** The pipeline as saved to disk or browser storage: never with secrets in it. */
 export function serialize({ nodes, edges }: Canvas, widgets: Widgets): string {
   const saved = nodes.map((n) => {
-    const secrets = widgets.get(n.data.type)?.fields.filter((f) => f.kind === "password").map((f) => f.name) ?? [];
+    const secrets = widgets.get(n.data.type)?.fields.filter((f) => f.private).map((f) => f.name) ?? [];
     const params = Object.fromEntries(Object.entries(n.data.params).filter(([k]) => !secrets.includes(k)));
     return { id: n.id, type: n.data.type, position: n.position, params };
   });
@@ -41,8 +41,12 @@ export function deserialize(text: string, widgets: Widgets): Canvas {
     throw new Error("This file isn't a saved pipeline.");
   }
   const nodes: WidgetNodeType[] = data.nodes.map((n: any) => {
-    if (!widgets.has(n?.type)) throw new Error(`This pipeline uses an unknown widget: ${n?.type}.`);
-    return makeNode(n.type, { x: Number(n.position?.x) || 0, y: Number(n.position?.y) || 0 }, n.params ?? {}, String(n.id));
+    const widget = widgets.get(n?.type);
+    if (!widget) throw new Error(`This pipeline uses an unknown widget: ${n?.type}.`);
+    // a file from someone else can't make private choices, such as running a model's code
+    const hidden = widget.fields.filter((f) => f.private).map((f) => f.name);
+    const params = Object.fromEntries(Object.entries(n.params ?? {}).filter(([k]) => !hidden.includes(k)));
+    return makeNode(n.type, { x: Number(n.position?.x) || 0, y: Number(n.position?.y) || 0 }, params, String(n.id));
   });
   const types = new Map(nodes.map((n) => [n.id, n.data.type]));
   const edges = data.edges
