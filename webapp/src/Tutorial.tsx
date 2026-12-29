@@ -53,6 +53,7 @@ export function Tutorial({ onClose }: { onClose: () => void }) {
         <div className="actions">
           <span className="note">{index + 1} of {STEPS.length}</span>
           <span className="spacer" />
+          {!last && <button className="skip" onClick={onClose}>Skip tutorial</button>}
           {index > 0 && <button onClick={() => setIndex(index - 1)}>Back</button>}
           <button className="primary" onClick={() => (last ? onClose() : setIndex(index + 1))}>{last ? "Done" : "Next"}</button>
         </div>

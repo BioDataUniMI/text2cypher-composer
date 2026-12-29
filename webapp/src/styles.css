@@ -201,3 +201,6 @@ mark { background: #ffe2a8; color: inherit; border-radius: 3px; }
 .problems ul { list-style: none; padding: 0; }
 .problems button { display: block; width: 100%; padding: 4px 8px; border: 0; background: none; text-align: left; }
 .problems button:hover:not(:disabled) { background: #f8e3bd; }
+
+.tutorial .skip { padding: 6px; border-color: transparent; background: none; color: var(--muted); }
+.tutorial .skip:hover { color: var(--text); text-decoration: underline; }

@@ -1208,7 +1208,8 @@ text2cypher-composer-app                     # opens http://127.0.0.1:8321
 `python -m text2cypher_composer.webapp` is equivalent.) Model API keys are read from the
 environment the app is started in.
 
-A short tutorial opens the first time you use the app, and again from the Tutorial button. In brief:
+A short tutorial opens the first time you use the app, and again from the Tutorial button. You can
+skip it at any step. In brief:
 
 1. Set your Neo4j connection from the top bar.
 2. Choose an example from the list, such as "Schema with rescue".
