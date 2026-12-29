@@ -964,6 +964,9 @@ qwen_ft = load_finetuned_model("Qwen/Qwen2.5-7B-Instruct", result.adapter_path)
 Unlike `meta-llama/Llama-3.1-8B`, most Mistral/Qwen repos aren't gated — but that varies by
 repo, so check the model page for whichever one you pick.
 
+The scripts for the Llama-3.1-8B fine-tuning on twt2C, fin2C and bio2C (BF16, no quantization) are
+in [`scripts/llama_finetuning/`](scripts/llama_finetuning/).
+
 ### Introspection
 
 A few helpers that need no database/model/dataset — useful for building a UI
