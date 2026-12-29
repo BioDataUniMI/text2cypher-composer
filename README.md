@@ -1,6 +1,6 @@
 # text2cypher-composer
 
-<img src="https://raw.githubusercontent.com/BioDataUniMI/text2cypher-composer/main/webapp/public/logo.svg" alt="Text2Cypher-Composer logo: a smiling graph node with three connected components" width="140">
+<img src="https://raw.githubusercontent.com/BioDataUniMI/text2cypher-composer/main/webapp/public/logo.svg" alt="Text2Cypher-Composer logo: a speech bubble holding a graph of four coloured nodes" width="140">
 
 [![PyPI](https://img.shields.io/pypi/v/text2cypher-composer?label=PyPI&logo=pypi)](https://pypi.org/project/text2cypher-composer/)
 [![Pypi total project downloads](https://static.pepy.tech/badge/text2cypher-composer)](https://pepy.tech/project/text2cypher-composer)
