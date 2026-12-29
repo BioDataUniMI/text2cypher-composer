@@ -585,6 +585,38 @@ None of these prefixes overlap (`"gpt-"`/`"o1"`/`"ft:..."` vs. `"claude-"` vs. `
 `"deepseek-"`), so a plain model id string is always resolved unambiguously — see
 `llm_backend_for` if you want the exact rule.
 
+**Local models: the prompt format is detected automatically.** `load_local_model` loads a Hugging
+Face model and checks whether its tokenizer has a chat template (needs the `finetune` extra):
+
+| Tokenizer | `prompt_format` | What happens |
+|---|---|---|
+| no chat template (e.g. Llama 3.1 8B base) | `"plain"` | plain-text prompt; only the first query is kept |
+| chat template (e.g. Domyn Edge, Llama/Qwen Instruct) | `"chat"` | the model's chat format; any `<think>` block is removed |
+
+```python
+from text2cypher_composer import load_local_model
+
+llama = load_local_model("meta-llama/Llama-3.1-8B")
+llama.prompt_format  # "plain"
+
+result = run(input_NL="...", model=llama, database={}, technique="Schema")
+
+# Domyn Edge runs Python code downloaded from its repo, so you have to allow it yourself.
+# Read that code first, and pin the commit you read:
+domyn = load_local_model(
+    "domyn/Domyn-Edge-Teacher-IF-delooped", trust_remote_code=True, revision="<commit>",
+)
+domyn.prompt_format  # "chat"
+```
+
+Only the tokenizer's files are read: no test question is sent to the model. Some base models ship
+a chat template anyway (e.g. `Qwen/Qwen2.5-7B`): override the choice with `prompt_format="plain"`.
+`adapter_path=` adds a LoRA adapter trained with the same prompt format (for `finetune_lora`
+adapters use `load_finetuned_model`). If you load the model yourself, e.g. quantized, wrap it with
+`LocalModel(model, tokenizer)`. Like `HuggingFacePipeline`, it only generates text, so features
+that need structured output (`llm_pruning`, `self_verification`, the default `rag_judge` method)
+need a different model.
+
 ### `rescue_prompt` / `max_retries`
 
 `rescue_prompt=True` (default `False`) retries a query that fails to execute or comes back
