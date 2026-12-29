@@ -1,6 +1,6 @@
 import { MarkerType, type Edge } from "@xyflow/react";
 import { toGraph } from "./api";
-import type { Canvas, Params, Widget, WidgetNodeType } from "./types";
+import type { Canvas, Params, Pipeline, Widget, WidgetNodeType } from "./types";
 
 export type Widgets = Map<string, Widget>;
 
@@ -18,6 +18,36 @@ export function canConnect(widgets: Widgets, sourceType: string, targetType: str
   const output = widgets.get(sourceType)?.output;
   const target = widgets.get(targetType);
   return !!output && !!target && [...target.required, ...target.optional].includes(output);
+}
+
+/** Why a connection the user tried to make isn't possible. */
+export function explainRefusal(widgets: Widgets, sourceType: string, targetType: string): string {
+  const source = widgets.get(sourceType)!;
+  const target = widgets.get(targetType)!;
+  if (canConnect(widgets, targetType, sourceType)) return `Connect them the other way round, from ${target.label} to ${source.label}.`;
+  const accepted = [...target.required, ...target.optional];
+  if (!accepted.length) return `Nothing can be connected into ${target.label}: pipelines start from it.`;
+  if (!source.output) return `${source.label} is the end of a pipeline: nothing can follow it.`;
+  return `${source.label} can't be connected to ${target.label}, which only takes: ${accepted.join(", ")}.`;
+}
+
+export interface Problem { nodeId: string; label: string; message: string }
+
+/** Everything that keeps a widget from being used, to be shown on the canvas. */
+export function findProblems(nodes: WidgetNodeType[], pipelines: Pipeline[], widgets: Widgets): Problem[] {
+  const label = (n: WidgetNodeType) => widgets.get(n.data.type)!.label;
+  return nodes.flatMap((n) => {
+    const messages = new Set(pipelines.flatMap((p) => p.issues.filter((i) => i.node_id === n.id).map((i) => i.message)));
+    if (pipelines.length && !messages.size && !pipelines.some((p) => p.node_ids.includes(n.id))) messages.add("Not connected to a pipeline, so it isn't used.");
+    return [...messages].map((message) => ({ nodeId: n.id, label: label(n), message }));
+  });
+}
+
+/** The same message about several widgets, once. */
+export function groupProblems(problems: Problem[]): { nodeIds: string[]; labels: string; message: string }[] {
+  const groups = new Map<string, Problem[]>();
+  for (const p of problems) groups.set(p.message, [...(groups.get(p.message) ?? []), p]);
+  return [...groups].map(([message, all]) => ({ nodeIds: all.map((p) => p.nodeId), labels: all.map((p) => p.label).join(", "), message }));
 }
 
 /** The pipeline as saved to disk or browser storage: never with secrets in it. */

@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from langchain_core.runnables import RunnableLambda  # noqa: E402
 
 from text2cypher_composer import Text2CypherResult, list_schema_modes, run  # noqa: E402
-from text2cypher_composer.webapp import cli, server  # noqa: E402
+from text2cypher_composer.webapp import cli, connection, server  # noqa: E402
 from text2cypher_composer.webapp.catalog import WIDGETS  # noqa: E402
 from text2cypher_composer.webapp.compiler import Graph, compile_graph, run_options, to_python  # noqa: E402
 from text2cypher_composer.webapp.server import create_app, make_read_only, to_jsonable  # noqa: E402
@@ -30,6 +30,13 @@ BASE_EDGES = ["q>g", "m>g", "db>g"]
 SCHEMA = {"s": ("schema", {"schema_mode": "exact_match"})}
 SCHEMA_EDGES = ["db>s", "s>g"]
 RAG = {"d": ("dataset", {"root": "/data"}), "r": ("retriever", {})}
+
+
+@pytest.fixture(autouse=True)
+def app_folder(monkeypatch, tmp_path):
+    """Keep the tests away from the user's own saved files."""
+    monkeypatch.setenv("TEXT2CYPHER_COMPOSER_HOME", str(tmp_path))
+    monkeypatch.setattr(connection, "_session", {})
 
 
 def graph(nodes=None, edges=()):
@@ -104,6 +111,15 @@ def test_retry_and_judge_options():
 )
 def test_invalid_pipelines_are_reported_on_the_widget(nodes, edges, node_id):
     assert node_id in [i for i, _ in messages(compile_one(nodes, edges))]
+
+
+def test_alternative_retry_widgets_are_named_in_the_message():
+    # the table still connected to the first one is only a consequence: it isn't mentioned
+    edges = [*SCHEMA_EDGES, "g>a", "a>b", "a>t"]
+    chain = lambda **nodes: messages(compile_one({**SCHEMA, "t": ("table_view", {}), **nodes}, edges))  # noqa: E731
+    ((node, message),) = chain(a=("rescue", {}), b=("cascade", {}))
+    assert node == "b" and message.startswith("It can't be used together with Rescue")
+    assert chain(a=("rescue", {}), b=("rescue", {})) == [("b", "Only one Rescue can be used.")]
 
 
 def test_python_export_is_valid_and_has_no_password():
@@ -808,3 +824,289 @@ def test_training_process_reports_success_and_failure(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         train.main(tmp_path)
     assert json.loads((tmp_path / "progress.json").read_text())["error"] == "RuntimeError: out of memory"
+
+
+# --- saved Neo4j connection ----------------------------------------------------------------
+
+SAVED = {"uri": "bolt://mine", "username": "me", "password": "s3cret", "database": "genes"}
+ALL_OF_IT = {k: SAVED[k] for k in ("uri", "username", "password", "database")}
+
+
+def test_saved_connection_never_shows_its_password(client, tmp_path):
+    assert client.get("/api/connection").json()["uri"] == ""
+    response = client.post("/api/connection", json=SAVED)
+    assert response.json() == {"uri": "bolt://mine", "username": "me", "database": "genes", "has_password": True, "remember": True}
+    assert "s3cret" not in response.text + client.get("/api/connection").text
+    if os.name == "posix":
+        assert (tmp_path / "connection.json").stat().st_mode & 0o777 == 0o600
+    client.post("/api/connection/forget", json={})
+    assert not (tmp_path / "connection.json").exists() and connection.load() == {}
+    assert client.post("/api/connection", json={"uri": " "}).status_code == 400
+
+
+@pytest.mark.parametrize(
+    "own, used",
+    [
+        ({}, ALL_OF_IT),
+        ({"uri": "", "password": None}, ALL_OF_IT),
+        ({"uri": "bolt://mine/", "database": "other"}, {**ALL_OF_IT, "uri": "bolt://mine/", "database": "other"}),
+        ({"password": "own"}, {**ALL_OF_IT, "password": "own"}),
+        ({"username": "you"}, {"uri": "bolt://mine", "username": "you", "database": "genes"}),
+        ({"uri": "bolt://theirs"}, {"uri": "bolt://theirs"}),  # never sends the password elsewhere
+        ({"uri": "bolt://theirs", "username": "me"}, {"uri": "bolt://theirs", "username": "me"}),
+    ],
+)
+def test_widgets_fall_back_to_the_saved_connection(client, own, used):
+    client.post("/api/connection", json=SAVED)
+    with patch.object(server, "connect") as connect, patch.object(server, "run", side_effect=RuntimeError):
+        client.post("/api/run", json={"graph": graph({"db": ("neo4j", own)}), "generate_id": "g"})
+    connect.assert_called_once_with(used)
+
+
+def test_saved_password_is_not_in_the_exported_code(client):
+    client.post("/api/connection", json=SAVED)
+    code = client.post("/api/compile", json=graph({"db": ("neo4j", {})})).json()["pipelines"][0]["code"]
+    assert "bolt://mine" in code and "NEO4J_PASSWORD" in code and "s3cret" not in code
+
+
+def test_password_can_last_only_until_the_app_is_closed(client, tmp_path):
+    assert client.post("/api/connection", json={**SAVED, "remember": False}).json()["has_password"]
+    assert "s3cret" not in (tmp_path / "connection.json").read_text()
+    assert connection.load() == ALL_OF_IT
+    connection._session.clear()  # a restart
+    assert "password" not in connection.load()
+
+
+def test_password_is_kept_only_for_the_same_server_and_user(client):
+    client.post("/api/connection", json=SAVED)
+    keep = {**SAVED, "password": None}
+    assert client.post("/api/connection", json={**keep, "database": "b"}).json()["has_password"]
+    assert not client.post("/api/connection", json={**keep, "uri": "bolt://other"}).json()["has_password"]
+
+
+def test_connection_test_reports_the_reason(client):
+    client.post("/api/connection", json=SAVED)
+    with patch.object(server, "connect") as connect:
+        assert client.post("/api/connection/test", json={}).json() == {"error": None}
+        connect.assert_called_once_with(ALL_OF_IT)
+        connect.side_effect = ValueError("wrong password")
+        assert client.post("/api/connection/test", json={}).json() == {"error": "wrong password"}
+
+
+# --- assistant -----------------------------------------------------------------------------
+
+
+def ask_assistant(client, model=("model", {"model": "gpt-4o"}), messages=None, canvas=None, results=(), tuning=None):
+    type_, params = model
+    return client.post("/api/assistant", json={
+        "model": {"id": "a", "type": type_, "params": params},
+        "messages": messages or [{"role": "user", "content": "Help?"}],
+        "graph": canvas or graph(),
+        "results": list(results),
+        "tuning": tuning,
+    })
+
+
+@pytest.fixture
+def chat(monkeypatch):
+    """What the assistant's model receives."""
+    from langchain_core.messages import AIMessage
+
+    from text2cypher_composer.webapp import assistant
+
+    llm = MagicMock()
+    llm.with_structured_output.return_value.invoke.return_value = assistant.Reply(language="English", answer="Press Run.", changes=[])
+    resolve = MagicMock(return_value=llm)
+    monkeypatch.setattr(assistant, "resolve_pruning_model", resolve)
+    chat = llm.with_structured_output.return_value
+    chat.resolve = resolve
+    # models behind an endpoint, which answer with text
+    chat.endpoint = MagicMock()
+    chat.endpoint.invoke.return_value = AIMessage("Press Run.")
+    load = assistant.load_model
+    monkeypatch.setattr(assistant, "load_model", lambda spec: chat.endpoint if isinstance(spec, dict) else load(spec))
+    return chat
+
+
+def test_assistant_knows_the_app_and_the_canvas_but_no_secrets(client, chat):
+    canvas = graph({
+        "db": ("neo4j", {"uri": "bolt://private-host", "username": "someone", "password": "s3cret"}),
+        "e": ("endpoint", {"model": "llama", "base_url": "http://private-host/v1", "api_key": "k3y"}),
+        "re": ("rescue", {}), "c": ("cascade", {}),
+    }, ["g>re", "re>c"])
+    client.post("/api/connection", json=SAVED)
+    answer = ask_assistant(client, canvas=canvas, results=[{"name": "vanilla", "cypher": "RETURN 1", "error": "Boom"}])
+    assert answer.json() == {"answer": "Press Run.", "changes": []}
+    chat.resolve.assert_called_once_with("gpt-4o")
+    system = chat.invoke.call_args.args[0][0].content
+    for widget in WIDGETS:
+        assert widget["label"] in system
+    assert "How many genes?" in system and "can't be used together with Rescue" in system
+    assert "RETURN 1" in system and "Boom" in system
+    assert "Neo4j: connection set\n" in system
+    assert "Strategy = standard" in system  # settings left at their default are described too
+    for secret in ("s3cret", "k3y", "private-host", "someone", "bolt://mine"):
+        assert secret not in system
+
+
+def test_assistant_is_told_how_the_last_runs_went(client, chat):
+    ask_assistant(client, results=[
+        {"name": "Schema", "cypher": "RETURN 1", "rows": 0, "prompt_tokens": 900, "stale": True},
+        {"name": "RAG", "metrics": {"pass@1": 0.25}},
+    ])
+    system = chat.invoke.call_args.args[0][0].content
+    assert 'Last run of the pipeline named "Schema" (before the pipeline was changed): query: RETURN 1; no error; rows returned: 0; prompt tokens: 900' in system
+    assert "pass@1: 0.250" in system
+
+
+def propose(*changes, **nodes):
+    from text2cypher_composer.webapp.assistant import check_changes
+
+    canvas = Graph(**graph({**SCHEMA, **nodes}, SCHEMA_EDGES))
+    return {(c["node_id"], c["field"]): c["value"] for c in check_changes(list(changes), canvas)}
+
+
+def test_assistant_proposals_are_read():
+    both = ["entity_types", "relationship_types"]
+    assert propose({"widget": "Schema", "setting": "Match on", "value": both}) == {("s", "schema_components"): both}
+    assert propose({"widget": "schema #2", "setting": "Mode", "value": "enhanced"}, s2=("schema", {})) == {("s2", "schema_mode"): "enhanced"}
+
+
+@pytest.mark.parametrize("change", [
+    {"widget": "Schema", "setting": "Match on", "value": ["invented"]},
+    {"widget": "Schema", "setting": "Match on", "value": []},
+    {"widget": "Schema", "setting": "Mode", "value": "exact_match"},  # already so
+    {"widget": "Schema", "setting": "Similarity threshold", "value": 0.3},  # not used by this mode
+    {"widget": "Schema", "setting": "Invented", "value": 1},
+    {"widget": "Cascade", "setting": "Strategy", "value": "delta"},  # not on the canvas
+    {"widget": "Rescue", "setting": "Attempts", "value": 0},
+    {"widget": "Rescue", "setting": "Attempts", "value": 1.5},
+    {"widget": "Rescue", "setting": "Attempts", "value": True},
+    {"widget": "Neo4j", "setting": "URI", "value": "bolt://evil"},
+    {"widget": "Neo4j", "setting": "password", "value": "x"},
+    {"widget": "Model", "setting": "Model id", "value": "gpt-9"},
+    "nonsense",
+])
+def test_assistant_proposals_that_make_no_sense_are_dropped(change):
+    assert propose(change, re=("rescue", {})) == {}
+
+
+def test_assistant_proposals_are_checked_together():
+    changes = propose(
+        {"widget": "Schema", "setting": "Similarity threshold", "value": 0.3}, {"widget": "Schema", "setting": "Mode", "value": "similarity"},
+    )
+    assert changes == {("s", "similarity_threshold"): 0.3, ("s", "schema_mode"): "similarity"}
+
+
+CHAT_ENDPOINT = ("endpoint", {"model": "m", "base_url": "http://h/v1"})
+
+
+def test_assistant_answers_come_with_their_proposal(client, chat):
+    from text2cypher_composer.webapp.assistant import Reply
+
+    change = {"widget": "Schema", "setting": "Mode", "value": "enhanced"}
+    canvas = graph(SCHEMA, SCHEMA_EDGES)
+    chat.invoke.return_value = Reply(language="English", answer="Try this.", changes=[change])
+    structured = ask_assistant(client, canvas=canvas).json()
+    chat.endpoint.invoke.return_value.content = f"Try this.\n```changes\n{json.dumps([change])}\n```"
+    assert ask_assistant(client, model=CHAT_ENDPOINT, canvas=canvas).json() == structured
+    assert structured["answer"] == "Try this."
+    assert [(c["node_id"], c["before"], c["value"]) for c in structured["changes"]] == [("s", "exact_match", "enhanced")]
+
+
+def test_a_broken_proposal_never_reaches_the_user(client, chat):
+    chat.endpoint.invoke.return_value.content = "Do this.\n```changes\n[{oops"
+    assert ask_assistant(client, model=CHAT_ENDPOINT).json() == {"answer": "Do this.", "changes": []}
+
+
+def tuning_form(**values):
+    training = {"base_model": "Qwen/Qwen2.5-7B-Instruct", "load_in_4bit": False, "max_length": 512, "num_train_epochs": 3,
+                "per_device_train_batch_size": 2, "gradient_accumulation_steps": 8, "learning_rate": 2e-4, "lora_r": 16, "lora_alpha": 32}
+    return {"dataset": "", "test_percent": 10, "name": "", "training": training, **values}
+
+
+def test_assistant_sees_the_fine_tuning_page(client, chat, dataset, spawned, tmp_path):
+    from text2cypher_composer.webapp import finetune
+
+    client.post("/api/finetune/runs", json={"name": "first", "dataset": dataset, "training": {**LORA, "base_model": "/private/place/llama"}})
+    folder = tmp_path / "finetuned" / "first"
+    losses = [{"step": i, "loss": 2 / i} for i in range(1, 41)]
+    finetune.write_json(folder / "progress.json", {"status": "failed", "error": f"OutOfMemoryError in {folder}", "losses": losses, "step": 40, "steps": 90})
+    (folder / "log.txt").write_text("reading /private/place/llama/config.json\nCUDA out of memory")
+
+    assert ask_assistant(client, tuning=tuning_form(dataset=dataset)).status_code == 200
+    system = chat.invoke.call_args.args[0][0].content
+    page = system.split("<page>")[1]
+    assert "NVIDIA GPU: none" in page and "36 to train, 4 to test" in page
+    assert "Planned updates with these settings: 6" in page  # 18 batches, 8 at a time, 3 epochs
+    assert "Batches per update must be 16" in page and "512" in page and "much higher than needed" in page
+    assert "Epochs = 3" in page and "OutOfMemoryError" in page and "CUDA out of memory" in page
+    assert "1: 2," in page and "40: 0.05" in page and "step 40 of 90" in page
+    for private in (str(tmp_path), "/private/place", "RETURN '1hop"):
+        assert private not in system
+
+    ask_assistant(client)
+    assert "<page>" not in chat.invoke.call_args.args[0][0].content
+
+
+def test_assistant_copes_with_an_unfinished_form(client, chat, spawned):
+    empty = {"dataset": "gone", "test_percent": None, "name": "", "training": {"base_model": "", "lora_r": None}}
+    for form in (empty, {}):
+        assert ask_assistant(client, tuning=form).status_code == 200
+    assert "Trainings: none yet" in chat.invoke.call_args.args[0][0].content
+
+
+def test_assistant_is_warned_when_queries_would_be_cut(client, chat, dataset, spawned):
+    from text2cypher_composer.webapp import benchmark
+
+    benchmark.write("long", [{"question": f"q{i}", "cypher": f"RETURN {i} " + "x" * 3000} for i in range(20)])
+    ask_assistant(client, tuning=tuning_form(dataset="long"))
+    assert "queries would be cut" in chat.invoke.call_args.args[0][0].content
+
+
+def test_assistant_proposes_training_settings(client, chat, spawned, monkeypatch):
+    from text2cypher_composer.webapp import finetune
+    from text2cypher_composer.webapp.assistant import Reply
+
+    def proposed(*changes):
+        items = [{"widget": "Fine-tuning", "setting": s, "value": v} for s, v in changes]
+        chat.invoke.return_value = Reply(language="English", answer="Try.", changes=items)
+        return {c["field"]: (c["before"], c["value"]) for c in ask_assistant(client, tuning=tuning_form()).json()["changes"]}
+
+    good = proposed(("Batch size", 1), ("Learning rate", 1e-4), ("Kept for testing, %", 20), ("Starting model", "Qwen/Qwen2.5-Coder-1.5B-Instruct"))
+    assert good == {
+        "per_device_train_batch_size": (2, 1), "learning_rate": (2e-4, 1e-4), "test_percent": (10, 20),
+        "base_model": ("Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen2.5-Coder-1.5B-Instruct"),
+    }
+    assert proposed(("Batch size", 0), ("Epochs", 3), ("Epochs", 1.5), ("Starting model", "made/up"), ("Name", "x"), ("Load in 4 bits", True)) == {}
+    monkeypatch.setattr(finetune, "gpu", lambda: "RTX")
+    assert proposed(("Load in 4 bits", True)) == {"load_in_4bit": (False, True)}
+
+
+def test_settings_without_effect_are_not_described(client, chat):
+    ask_assistant(client, canvas=graph({"s": ("schema", {})}, SCHEMA_EDGES))
+    canvas = chat.invoke.call_args.args[0][0].content.split("<canvas>")[1]
+    assert "Mode = schema" in canvas and "Match on" not in canvas
+
+
+def test_assistant_gets_the_recent_conversation_starting_from_the_user(client, chat):
+    turns = [{"role": r, "content": f"{r} {i}"} for i in range(15) for r in ("user", "assistant")] + [{"role": "user", "content": "last"}]
+    ask_assistant(client, messages=turns)
+    history = chat.invoke.call_args.args[0][1:]
+    assert len(history) <= 20 and history[0].type == "human" and history[-1].content == "last"
+    assert ask_assistant(client, messages=[{"role": "system", "content": "x"}]).status_code == 422
+
+
+@pytest.mark.parametrize("model", [
+    ("model", {"model": ""}), ("question", {"text": "x"}), ("endpoint", {"model": "m", "base_url": "ftp://x"}),
+    ("local_model", {"model_id": "m", "adapter_path": "/a"}),
+])
+def test_assistant_refuses_models_that_cannot_chat(client, chat, model):
+    assert ask_assistant(client, model=model).status_code == 400
+    chat.invoke.assert_not_called()
+
+
+def test_assistant_reports_provider_errors(client, chat):
+    chat.invoke.side_effect = RuntimeError("quota exceeded")
+    response = ask_assistant(client)
+    assert response.status_code == 502 and "quota exceeded" in response.json()["detail"]

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
+from pydantic import BaseModel, Field
 
 from ..finetune_dataset import build_gpt_finetune_jsonl, split_finetune_dataset, write_local_finetune_dataset
 from ..finetuning import DEFAULT_BASE_MODEL
@@ -32,6 +33,37 @@ from . import benchmark
 LIBRARIES = ("torch", "transformers", "accelerate", "peft", "datasets", "langchain_huggingface")
 SUGGESTED_MODELS = [DEFAULT_BASE_MODEL, "Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen2.5-Coder-1.5B-Instruct", "mistralai/Mistral-7B-Instruct-v0.3"]
 SILENT_SECONDS = 60  # a training process that hasn't touched `alive` for this long is dead
+
+# The settings the page offers, besides the starting model. `max_length` is the only one with a trap: see its help.
+FIELDS: List[Dict[str, Any]] = [
+    {"name": "num_train_epochs", "label": "Epochs", "kind": "number", "min": 1, "max": 100, "help": "How many times the model sees every example."},
+    {"name": "learning_rate", "label": "Learning rate", "kind": "number", "min": 1e-7, "max": 1, "step": "any"},
+    {"name": "max_length", "label": "Longest example, tokens", "kind": "number", "min": 32, "max": 32768,
+     "help": "Question and query together: longer ones are cut."},
+    {"name": "per_device_train_batch_size", "label": "Batch size", "kind": "number", "min": 1, "max": 256, "help": "Lower it if memory runs out."},
+    {"name": "gradient_accumulation_steps", "label": "Batches per update", "kind": "number", "min": 1, "max": 256},
+    {"name": "lora_r", "label": "LoRA rank", "kind": "number", "min": 1, "max": 512},
+    {"name": "lora_alpha", "label": "LoRA alpha", "kind": "number", "min": 1, "max": 1024},
+]
+
+
+def _limited(name: str, default: Any) -> Any:
+    limits = next(f for f in FIELDS if f["name"] == name)
+    return Field(default, ge=limits["min"], le=limits["max"])
+
+
+class LoRA(BaseModel):
+    """The `LoRATrainingConfig` fields the interface offers."""
+
+    base_model: str
+    load_in_4bit: bool = True
+    num_train_epochs: int = _limited("num_train_epochs", 3)
+    learning_rate: float = _limited("learning_rate", 2e-4)
+    lora_r: int = _limited("lora_r", 16)
+    lora_alpha: int = _limited("lora_alpha", 32)
+    max_length: int = _limited("max_length", 512)
+    per_device_train_batch_size: int = _limited("per_device_train_batch_size", 2)
+    gradient_accumulation_steps: int = _limited("gradient_accumulation_steps", 8)
 
 
 def home() -> Path:
@@ -124,6 +156,12 @@ def describe(folder: Path) -> Dict[str, Any]:
     }
 
 
+def count_steps(examples: int, training: Dict[str, Any]) -> int:
+    """How many times the model is updated."""
+    batches = math.ceil(examples / training["per_device_train_batch_size"])
+    return max(1, batches // training["gradient_accumulation_steps"]) * training["num_train_epochs"]
+
+
 def list_runs() -> List[Dict[str, Any]]:
     runs = [describe(p.parent) for p in home().glob("*/config.json")]
     return sorted(runs, key=lambda r: r.get("started", 0), reverse=True)
@@ -156,8 +194,7 @@ def start(name: str, dataset: str, test_percent: float, training: Dict[str, Any]
     write_local_finetune_dataset(train, folder / "train.json")
     if test_name:
         benchmark.write(test_name, test.to_dict("records"))
-    batches = math.ceil(len(train) / training["per_device_train_batch_size"])
-    steps = max(1, batches // training["gradient_accumulation_steps"]) * training["num_train_epochs"]
+    steps = count_steps(len(train), training)
     config = {
         "dataset": dataset,
         "examples": len(train),

@@ -1,5 +1,7 @@
 # text2cypher-composer
 
+<img src="https://raw.githubusercontent.com/BioDataUniMI/text2cypher-composer/main/webapp/public/logo.svg" alt="Text2Cypher-Composer logo: a speech bubble holding a graph of four coloured nodes" width="140">
+
 [![PyPI](https://img.shields.io/pypi/v/text2cypher-composer?label=PyPI&logo=pypi)](https://pypi.org/project/text2cypher-composer/)
 [![Pypi total project downloads](https://static.pepy.tech/badge/text2cypher-composer)](https://pepy.tech/project/text2cypher-composer)
 
@@ -1206,14 +1208,28 @@ text2cypher-composer-app                     # opens http://127.0.0.1:8321
 
 (`--port` changes the port, `--no-browser` doesn't open the browser;
 `python -m text2cypher_composer.webapp` is equivalent.) Model API keys are read from the
-environment the app is started in; Neo4j fields left empty fall back to the `NEO4J_*` variables.
+environment the app is started in.
+
+A short tutorial opens the first time you use the app, and again from the Tutorial button. You can
+skip it at any step. In brief:
+
+1. Set your Neo4j connection from the top bar.
+2. Choose an example from the list, such as "Schema with rescue".
+3. Click Question and write your question; click Model to choose the LLM.
+4. Press Run, then click Cypher, Table or Chart to see the result.
+5. Add widgets from the left, and drag from one to another to connect them.
+
+Set the Neo4j connection once, with the button in the top bar: every Neo4j widget uses it for the
+fields left empty, and you can still fill them in to use another database in one pipeline. Without a
+saved connection, the `NEO4J_*` variables are used. A widget with a different address never receives
+the saved password.
 
 - **The technique follows from the connections.** A Schema widget and a Retriever connected to
   Generate Cypher make `"Schema+RAG"`; with neither it's `"vanilla"`. RAG judge, Rescue, Cascade,
   Adaptive RAG and Self-verification widgets map to the `run()` options of the same name.
 - **Same results as the library.** The canvas is translated into one `run()` call per Generate
-  Cypher widget, so a pipeline can do what `run()` can, and combinations it doesn't allow are
-  flagged on the widget. "Copy as Python" gives the equivalent script.
+  Cypher widget, so a pipeline can do what `run()` can. Combinations it doesn't allow, such as Rescue
+  with Cascade, and connections that can't be made are explained under the canvas. "Copy as Python" gives the equivalent script.
 - **Tables and charts are automatic.** Table shows the rows, sortable and exportable as CSV. Chart
   picks a number, bars, a line, a scatter plot or a histogram from the columns' types; type and
   columns can also be set by hand. This happens in the browser, without any LLM call.
@@ -1242,6 +1258,16 @@ environment the app is started in; Neo4j fields left empty fall back to the `NEO
   the result, the pipeline and its Python code) download files on request or after every run.
 - **Save and Open** at the top store the pipeline itself, as a JSON file. The list at the top holds the examples and the files you opened,
   and shows the one you're working on.
+- **Export image**, on the canvas, saves the whole pipeline as an SVG or as a PNG at 200, 300 or 400 dpi,
+  for papers and slides.
+- **Assistant.** It explains the app, looks for what's wrong with your pipeline and suggests how to improve
+  it. When it recommends changing some settings, you can apply the proposal with a click, and undo it.
+  It's off until you agree to turn it on, once a model is set on the canvas, and uses that same model. With
+  several models you choose one, and when you add another it asks whether to switch. On the Fine-tuning
+  page it also helps to choose the training settings, and to understand a training's loss or failure. It
+  receives your messages, the canvas and the last queries, errors and metrics (on the Fine-tuning page, also
+  its settings and the progress and logs of your trainings), but no passwords, keys, addresses, training
+  examples or database rows. Its requests are billed like any other.
 - **Several pipelines** can share a canvas, to try techniques on the same question. Connect their
   results to a Compare widget to see side by side their rows (which are shared, which aren't, and
   the Jaccard and coverage metrics of [`evaluate_technique`](#bulk-evaluation)), queries, charts,
@@ -1249,7 +1275,9 @@ environment the app is started in; Neo4j fields left empty fall back to the `NEO
 
 The app only accepts requests from your own computer, and opens Neo4j sessions in read mode, so
 generated queries that try to write are refused. A database user with read-only permissions is
-still the safest choice. Passwords are never written to saved pipelines or exported code. Uploaded
+still the safest choice. Passwords are never written to saved pipelines or exported code. The saved
+connection's password is stored unencrypted in a file only your user account can read (on Windows, with
+your folder's permissions), unless you choose not to remember it. The connection, uploaded
 benchmarks and trained models are kept in `~/.text2cypher-composer` (`TEXT2CYPHER_COMPOSER_HOME`
 changes the folder).
 

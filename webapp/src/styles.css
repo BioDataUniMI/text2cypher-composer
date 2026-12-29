@@ -39,7 +39,7 @@ button.icon { padding: 6px; border-color: transparent; background: none; }
 
 .topbar { grid-area: top; display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
 .topbar h1 { font-size: 15px; }
-.logo { width: 28px; height: 28px; }
+.logo { width: 32px; height: 32px; }
 .github { display: grid; padding: 4px; margin-right: 12px; color: var(--muted); border-radius: 6px; }
 .github:hover { color: var(--text); }
 .spacer { flex: 1; }
@@ -165,9 +165,80 @@ mark { background: #ffe2a8; color: inherit; border-radius: 3px; }
 .page li { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .page .toolbar { margin: 0; gap: 12px; }
 .page code { font: 12.5px ui-monospace, monospace; overflow-wrap: anywhere; }
-.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; padding-top: 6px; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); align-items: start; gap: 12px; padding-top: 6px; }
 .path { overflow-wrap: anywhere; }
 .state { font-weight: 500; }
 .state.done { color: var(--good); }
 .state.failed { color: var(--bad); }
 .state.stopped { color: var(--muted); }
+
+.connection span { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connection-panel { width: 380px; max-width: calc(100vw - 28px); margin: 56px 14px auto auto; padding: 16px; color: inherit; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px #0003; }
+.connection-panel::backdrop { background: #0002; }
+.connection-panel form { display: flex; flex-direction: column; gap: 12px; }
+.connection-panel h2 { font-size: 16px; }
+.actions { display: flex; gap: 8px; }
+.success { padding: 6px 10px; background: #e3f4e6; color: var(--good); border-radius: 6px; }
+
+.tutorial { position: fixed; z-index: 30; width: 320px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px #0003; }
+.tutorial h2 { font-size: 15px; padding-right: 28px; }
+.tutorial p { margin-top: 8px; }
+.tutorial .actions { align-items: center; margin-top: 14px; }
+.tutorial > .icon { position: absolute; top: 8px; right: 8px; }
+.tutorial-ring { position: fixed; z-index: 29; border: 2px solid var(--accent); border-radius: 8px; pointer-events: none; }
+.topbar > * { flex: none; }
+.topbar > select { flex: 0 1 auto; min-width: 90px; }
+.topbar > .spacer { flex: 1; }
+@media (max-width: 1150px) {
+  .topbar h1 { font-size: 0; }
+  .github { margin-right: 0; }
+}
+
+.canvas { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.canvas > .react-flow { flex: 1; min-height: 0; }
+.problems { flex: none; order: 1; max-height: 40%; overflow-y: auto; padding: 6px 10px; background: #fdf1dc; color: #6d4100; border-top: 1px solid #ecd3a4; }
+.problems p, .problems .more { padding: 4px 8px; }
+.problems ul { list-style: none; padding: 0; }
+.problems button { display: block; width: 100%; padding: 4px 8px; border: 0; background: none; text-align: left; }
+.problems button:hover:not(:disabled) { background: #f8e3bd; }
+
+.tutorial .skip { padding: 6px; border-color: transparent; background: none; color: var(--muted); }
+.tutorial .skip:hover { color: var(--text); text-decoration: underline; }
+
+.assistant-panel { position: fixed; z-index: 20; right: 396px; bottom: 16px; width: 380px; height: min(480px, calc(100vh - 130px)); display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px #0003; }
+.app.wide .assistant-panel, .app.finetuning .assistant-panel { right: 16px; }
+.assistant-panel header { display: flex; align-items: center; gap: 6px; }
+.assistant-panel h2 { flex: 1; font-size: 15px; }
+.chat { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.chat > * { flex: none; }
+.message { overflow-wrap: anywhere; }
+.message.user { align-self: flex-end; max-width: 85%; padding: 7px 11px; background: #e6effa; border-radius: 10px; white-space: pre-wrap; }
+.message.assistant { display: flex; flex-direction: column; gap: 6px; }
+.message ul, .message ol { margin: 0; padding-left: 20px; }
+.message pre { padding-top: 10px; }
+.message code { padding: 1px 4px; background: var(--panel); border-radius: 4px; font: 12.5px ui-monospace, monospace; }
+.starters { list-style: none; padding: 0; display: grid; gap: 6px; }
+.starters button { width: 100%; text-align: left; }
+.assistant-panel form { display: flex; gap: 6px; align-items: flex-end; }
+.assistant-panel textarea { flex: 1; resize: none; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+button.link { display: inline; padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; }
+.assistant-question { position: fixed; z-index: 25; top: 60px; right: 396px; width: 340px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--accent); border-radius: 8px; box-shadow: 0 6px 24px #0003; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
+.assistant-question h2 { font-size: 15px; }
+.assistant-question ul { list-style: none; padding: 0; display: grid; gap: 6px; max-height: 40vh; overflow-y: auto; }
+.assistant-question li button { width: 100%; text-align: left; }
+.assistant-question .actions { flex-wrap: wrap; }
+@media (max-width: 1250px) { .tutorial-button span { display: none; } }
+
+.proposal { padding: 10px 12px; border: 1px solid #b9d0ee; background: #f3f8fe; border-radius: 8px; display: grid; gap: 8px; }
+.proposal h3 { font-size: 13px; }
+.proposal dl > div { display: block; }
+.proposal dd { text-align: left; }
+.proposal del { color: var(--muted); }
+.proposal ins { font-weight: 600; text-decoration: none; }
+.proposal ins::before { content: "→ "; font-weight: 400; }
+.applied { display: flex; align-items: center; gap: 6px; color: var(--good); }
+.applied button { margin-left: 6px; color: var(--text); }
+.hint { text-align: left; background: #fdf1dc; border-color: #ecd3a4; }
+
+.app.finetuning .assistant-question { right: 16px; }
+@media (min-width: 900px) { .app.finetuning.assisted .page { margin-right: 412px; width: auto; } }

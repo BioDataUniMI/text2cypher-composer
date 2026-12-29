@@ -11,7 +11,7 @@ from collections import OrderedDict
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import urlsplit
 
 import neo4j
@@ -24,10 +24,11 @@ from pydantic import BaseModel, Field
 from ..core import run
 from ..evaluation import evaluate_technique
 from ..rag import RAGDataset
-from . import benchmark, finetune
+from . import assistant, benchmark, connection, finetune
 from .catalog import CATEGORIES, WIDGETS
 from .compare import compare_results
-from .compiler import MODEL_OPTIONS, Graph, Pipeline, compile_graph, run_options, to_python
+from .compiler import MODEL_OPTIONS, Graph, Node, Pipeline, compile_graph, run_options, to_python
+from .finetune import LoRA
 from .models import PROVIDERS, list_endpoint_models, list_models, load_model, model_label
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -48,6 +49,46 @@ class Endpoint(BaseModel):
     api_key: str = ""
 
 
+class Connection(BaseModel):
+    uri: str
+    username: str = ""
+    password: Optional[str] = None  # None keeps the saved one
+    database: str = ""
+    remember: bool = True
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=50_000)
+
+
+class LastResult(BaseModel):
+    name: str
+    cypher: Optional[str] = None
+    error: Optional[str] = None
+    rows: Optional[int] = None  # how many: the rows themselves are never sent
+    prompt_tokens: Optional[int] = None
+    metrics: Dict[str, float] = Field(default_factory=dict)
+    stale: bool = False
+
+
+class TuningForm(BaseModel):
+    """The Fine-tuning page as it's being filled in: anything may be missing."""
+
+    dataset: str = ""
+    test_percent: Optional[float] = None
+    name: str = ""
+    training: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AssistantRequest(BaseModel):
+    model: Node
+    messages: List[ChatMessage] = Field(min_length=1)
+    graph: Graph
+    results: List[LastResult] = Field(default_factory=list)
+    tuning: Optional[TuningForm] = None  # when the user is on the Fine-tuning page
+
+
 class Upload(BaseModel):
     files: Dict[str, str]  # content by file name
 
@@ -59,20 +100,6 @@ class Rows(BaseModel):
 class Split(BaseModel):
     dataset: str
     test_percent: float = Field(10, ge=0, le=90)
-
-
-class LoRA(BaseModel):
-    """The `LoRATrainingConfig` fields the interface offers."""
-
-    base_model: str
-    load_in_4bit: bool = True
-    num_train_epochs: int = Field(3, ge=1, le=100)
-    learning_rate: float = Field(2e-4, gt=0, le=1)
-    lora_r: int = Field(16, ge=1, le=512)
-    lora_alpha: int = Field(32, ge=1, le=1024)
-    max_length: int = Field(512, ge=32, le=32768)
-    per_device_train_batch_size: int = Field(2, ge=1, le=256)
-    gradient_accumulation_steps: int = Field(8, ge=1, le=256)
 
 
 class Training(Split):
@@ -207,6 +234,9 @@ def describe(pipeline: Pipeline) -> Dict[str, Any]:
 
 
 def _compile(graph: Graph) -> Any:
+    for node in graph.nodes:
+        if node.type == "neo4j":
+            node.params = connection.fill(node.params)
     try:
         return compile_graph(graph)
     except ValueError as e:
@@ -245,6 +275,28 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
     def endpoint_models(endpoint: Endpoint) -> Dict[str, Any]:
         return list_endpoint_models(endpoint.base_url.strip(), endpoint.api_key)
 
+    @app.get("/api/connection")
+    def saved_connection() -> Dict[str, Any]:
+        return connection.describe()
+
+    @app.post("/api/connection")
+    def save_connection(new: Connection) -> Dict[str, Any]:
+        checked(connection.save, new.model_dump(exclude={"remember"}), new.remember)
+        return connection.describe()
+
+    @app.post("/api/connection/test")
+    def test_connection() -> Dict[str, Any]:
+        try:
+            connect(connection.load()).query("RETURN 1")
+        except Exception as e:  # wrong address, credentials or database name, no network...
+            return {"error": str(e) or type(e).__name__}
+        return {"error": None}
+
+    @app.post("/api/connection/forget")
+    def forget_connection() -> Dict[str, Any]:
+        connection.forget()
+        return connection.describe()
+
     @app.post("/api/compile")
     def compile_(graph: Graph) -> Dict[str, Any]:
         return {"pipelines": [describe(p) for p in _compile(graph)]}
@@ -269,6 +321,17 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
             raise HTTPException(502, f"{type(e).__name__}: {e}") from e
         data = {**serialize_result(result), "model": model_label(pipeline.model)}
         return {"result": data, "seconds": round(time.perf_counter() - started, 2)}
+
+    @app.post("/api/assistant")
+    def ask_assistant(request: AssistantRequest) -> Dict[str, Any]:
+        messages, results = ([m.model_dump() for m in items] for items in (request.messages, request.results))
+        try:
+            tuning = request.tuning.model_dump() if request.tuning else None
+            return to_jsonable(assistant.ask(request.model, messages, request.graph, results, tuning))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except Exception as e:  # the provider refused, no network, missing extras...
+            raise HTTPException(502, f"{type(e).__name__}: {e}") from e
 
     @app.get("/api/benchmarks")
     def benchmarks() -> List[Dict[str, Any]]:
@@ -330,6 +393,7 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
             "missing": finetune.missing_libraries(),
             "gpu": finetune.gpu(),
             "models": finetune.SUGGESTED_MODELS,
+            "fields": finetune.FIELDS,
             "defaults": LoRA(base_model=finetune.DEFAULT_BASE_MODEL).model_dump(),
         }
 

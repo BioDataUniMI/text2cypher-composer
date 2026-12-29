@@ -87,7 +87,7 @@ WIDGETS: List[Dict[str, Any]] = [
     ),
     _widget(
         "neo4j", "Neo4j", "Input",
-        "The graph database. Fields left empty fall back to the NEO4J_* environment variables.",
+        "The graph database. Empty fields use the connection saved in the top bar or, without one, the NEO4J_* environment variables.",
         output="database",
         fields=[
             _field("uri", "URI", "text", "", placeholder="neo4j+s://host:7687"),
@@ -209,7 +209,8 @@ WIDGETS: List[Dict[str, Any]] = [
         fields=[_field("max_retries", "Attempts", "number", 1, min=1)],
     ),
     _widget(
-        "cascade", "Cascade", "Retry", "Starts from a heavily pruned schema and widens it after each failure.",
+        "cascade", "Cascade", "Retry", "Starts from a heavily pruned schema and widens it after each failure. Needs a Schema widget with a pruning mode, "
+        "like exact_match, and replaces Rescue.",
         output="result", required=["result"],
         fields=[
             _field("cascade_strategy", "Strategy", "select", "standard", options=[s.value for s in CascadeStrategy]),
@@ -217,7 +218,7 @@ WIDGETS: List[Dict[str, Any]] = [
         ],
     ),
     _widget(
-        "adaptive_rag", "Adaptive RAG", "Retry", "Retrieves more examples after each failure.",
+        "adaptive_rag", "Adaptive RAG", "Retry", "Retrieves more examples after each failure. Needs a Retriever, and replaces Rescue.",
         output="result", required=["result"],
     ),
     _widget(

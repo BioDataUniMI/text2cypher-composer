@@ -3,6 +3,7 @@ import { benchmarkReport, benchmarkExcel, excel } from "./api";
 import { Chart } from "./Chart";
 import { buildChart, flatten } from "./chartData";
 import { metricRows } from "./metrics";
+import { toPng, type Drawing } from "./png";
 import { download, toCsv } from "./Results";
 import type { Params, Row, Run } from "./types";
 
@@ -10,7 +11,7 @@ const STYLES = ["fill", "stroke", "stroke-width", "stroke-linejoin", "stroke-lin
 const TITLE = 34;
 
 /** Draw the result's chart out of sight and return it as a self-contained SVG. */
-async function chartSvg(rows: Row[]): Promise<{ svg: string; width: number; height: number }> {
+async function chartSvg(rows: Row[]): Promise<Drawing> {
   const chart = buildChart(flatten(rows), "auto");
   if (chart.type === "none") throw new Error(`There is no chart to save. ${chart.reason}`);
   if (chart.type === "number") throw new Error("The result is a single number: save it with Save data.");
@@ -53,16 +54,6 @@ async function chartSvg(rows: Row[]): Promise<{ svg: string; width: number; heig
   }
 }
 
-async function toPng({ svg, width, height }: { svg: string; width: number; height: number }): Promise<Blob> {
-  const image = new Image();
-  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-  await image.decode();
-  const canvas = document.createElement("canvas");
-  [canvas.width, canvas.height] = [width * 2, height * 2]; // sharp on dense screens and in print
-  canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("The image couldn't be created."))), "image/png"));
-}
-
 /** Download what a Save widget asks for. Throws, with the reason, when there is nothing to save. */
 export async function saveResult(type: string, params: Params, run: Run, name: string, pipeline: string): Promise<string> {
   const { result, benchmark } = run;
@@ -88,7 +79,7 @@ export async function saveResult(type: string, params: Params, run: Run, name: s
   if (!rows) throw new Error(result!.dry_run ? "Only the prompt was built: there are no rows to save." : "The query failed: there are no rows to save.");
   if (type === "save_chart") {
     const chart = await chartSvg(rows);
-    download(file, format === "svg" ? chart.svg : await toPng(chart), "image/svg+xml");
+    download(file, format === "svg" ? chart.svg : await toPng(chart, 192), "image/svg+xml");
   } else if (benchmark) {
     if (format === "xlsx") download(file, await benchmarkExcel(benchmark.id), "");
     else {

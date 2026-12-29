@@ -1,17 +1,15 @@
 import { Download, Maximize2, Minimize2, Trash2 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { getEndpointModels } from "./api";
+import { apiKeyFor } from "./assistantModel";
 import { BenchmarkPicker } from "./Benchmark";
+import type { Problem } from "./canvas";
 import { columnNames, flatten } from "./chartData";
 import { Compare } from "./Compare";
 import { metricRows } from "./metrics";
 import { CopyButton, Results } from "./Results";
-import type { Catalog, Field, Models, Params, Pipeline, Run, Widget, WidgetNodeType } from "./types";
+import type { Catalog, Field, Models, Params, Pipeline, Run, SavedConnection, Widget, WidgetNodeType } from "./types";
 import { WidgetIcon } from "./WidgetNode";
-
-const API_KEY_FOR: [prefix: string, key: string][] = [
-  ["claude", "ANTHROPIC_API_KEY"], ["gemini", "GOOGLE_API_KEY"], ["deepseek", "DEEPSEEK_API_KEY"], ["", "OPENAI_API_KEY"],
-];
 
 function ModelSelect({ id, value, models, fallback, onChange }: { id: string; value: string; models: Models | null; fallback: string[]; onChange: (v: string) => void }) {
   const groups = models?.groups.length ? models.groups : [{ label: "Common models", models: fallback }];
@@ -132,6 +130,8 @@ interface Props {
   widget: Widget;
   catalog: Catalog;
   models: Models | null;
+  connection: SavedConnection | null;
+  problems: Problem[];
   pipelines: Pipeline[];
   runs: Record<string, Run>;
   names: Map<string, string>;
@@ -142,13 +142,13 @@ interface Props {
   onSave: (run: Run, pipelineId: string) => Promise<string>;
 }
 
-export function Inspector({ node, widget, catalog, models, pipelines, runs, names, wide, onWide, onChange, onDelete, onSave }: Props) {
+export function Inspector({ node, widget, catalog, models, connection, problems, pipelines, runs, names, wide, onWide, onChange, onDelete, onSave }: Props) {
   const params = node.data.params;
   const valueOf = (f: Field) => (f.name in params ? params[f.name] : f.default);
   const visible = widget.fields.filter((f) =>
     Object.entries(f.show_if ?? {}).every(([name, allowed]) => allowed.includes(String(valueOf(widget.fields.find((x) => x.name === name)!)))),
   );
-  const issues = [...new Set(pipelines.flatMap((p) => p.issues.filter((i) => i.node_id === node.id).map((i) => i.message)))];
+  const issues = problems.filter((p) => p.nodeId === node.id).map((p) => p.message);
   const isStale = (id: string, r: Run) => pipelines.find((p) => p.generate_id === id)?.code !== r.code;
   // widgets added after a run that didn't change the pipeline show its result too
   const covers = (id: string, r: Run) => (isStale(id, r) ? r.nodeIds : pipelines.find((p) => p.generate_id === id)!.node_ids);
@@ -160,9 +160,14 @@ export function Inspector({ node, widget, catalog, models, pipelines, runs, name
   const benchmarks = mine.flatMap(([id, r]) =>
     r.benchmark?.rows.length ? [{ id, name: names.get(id) ?? "Pipeline", model: r.benchmark.summary?.model ?? "", benchmark: r.benchmark }] : [],
   );
+  const ownUri = String(params.uri ?? "").trim();
+  const usesSaved = node.data.type === "neo4j" && !!connection?.uri && (!ownUri || ownUri.replace(/\/+$/, "") === connection.uri.replace(/\/+$/, ""));
+  const placeholders: Record<string, string> = usesSaved
+    ? { uri: connection.uri, username: connection.username, password: connection.has_password ? "Saved" : "", database: connection.database }
+    : {};
   const code = node.data.type === "generate" ? pipelines.find((p) => p.generate_id === node.id)?.code : null;
   const model = String(params.model ?? widget.fields[0]?.default ?? "");
-  const key = node.data.type === "model" ? API_KEY_FOR.find(([prefix]) => model.startsWith(prefix))![1] : null;
+  const key = node.data.type === "model" ? apiKeyFor(model) : null;
 
   return (
     <aside className="inspector" aria-label="Selected widget">
@@ -180,8 +185,11 @@ export function Inspector({ node, widget, catalog, models, pipelines, runs, name
       {node.data.type === "local_model" && !catalog.can_run_local_models && (
         <p className="warning">Local models need more packages: pip install "text2cypher-composer[finetune]", then restart the app.</p>
       )}
+      {node.data.type === "neo4j" && connection?.uri && !usesSaved && (
+        <p className="note">This widget has its own address, so the saved connection isn't used.</p>
+      )}
       {visible.map((f) => (
-        <FieldInput key={f.name} field={f} value={valueOf(f)} columns={columns} models={models} params={params} onChange={(v) => onChange({ ...params, [f.name]: v })} />
+        <FieldInput key={f.name} field={placeholders[f.name] ? { ...f, placeholder: placeholders[f.name] } : f} value={valueOf(f)} columns={columns} models={models} params={params} onChange={(v) => onChange({ ...params, [f.name]: v })} />
       ))}
       {code && <div className="toolbar"><CopyButton text={code} label="Copy as Python" /></div>}
       {widget.category === "Save" && (mine.length ? mine.map(([id, r]) => <SaveButton key={id} save={() => onSave(r, id)} />) : <p className="note">Run the pipeline, then save its result here.</p>)}

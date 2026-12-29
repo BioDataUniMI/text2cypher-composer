@@ -8,7 +8,7 @@ one pipeline.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from pydantic import BaseModel, Field
 
@@ -81,6 +81,9 @@ RETRY_OPTIONS = {
     "verification_model",
     "verification_criteria",
 }
+
+
+AFTER_RETRIES = "Connect this after the last Retry widget."
 
 
 class _Compiler:
@@ -277,7 +280,7 @@ class _Compiler:
                 if not WIDGETS_BY_TYPE[view.type]["multiple"]:
                     self._inputs(p, view)
                 if steps:
-                    p.issues.append(Issue(view.id, "Connect this after the last Retry widget."))
+                    p.issues.append(Issue(view.id, AFTER_RETRIES))
             if not steps:
                 break
             if len(steps) > 1:
@@ -317,15 +320,21 @@ class _Compiler:
     def _check_retries(self, p: Pipeline, chain: List[Node]) -> None:
         """The combinations `run()` rejects, reported on the widget that causes them."""
         strategies = [n for n in chain if n.type != "verification"]
+        if len(strategies) > 1:  # where to connect the outputs depends on which one is kept
+            p.issues = [i for i in p.issues if i.message != AFTER_RETRIES]
         for extra in strategies[1:]:
-            p.issues.append(Issue(extra.id, "Use only one of Rescue, Cascade and Adaptive RAG."))
+            first, second = (WIDGETS_BY_TYPE[n.type]["label"] for n in (strategies[0], extra))
+            p.issues.append(Issue(extra.id, (
+                f"It can't be used together with {first}: they are alternative ways to retry. Remove one of them."
+                if first != second else f"Only one {second} can be used."
+            )))
         verifications = [n for n in chain if n.type == "verification"]
         for extra in verifications[1:]:
             p.issues.append(Issue(extra.id, "Only one Self-verification can be used."))
         types: Set[str] = {n.type for n in chain}
         for node in chain:
             if node.type == "cascade" and p.options.get("schema_mode") not in PRUNING_MODES:
-                p.issues.append(Issue(node.id, "Cascade needs a Schema widget with a pruning mode, like exact_match."))
+                p.issues.append(Issue(node.id, "It needs a Schema widget with a pruning mode, like exact_match."))
             elif node.type == "adaptive_rag" and p.technique in (Technique.VANILLA.value, Technique.SCHEMA.value):
                 p.issues.append(Issue(node.id, "Adaptive RAG needs a Retriever."))
             elif node.type == "adaptive_rag" and "rag_judge_n_retrieve" in p.options:
@@ -337,6 +346,14 @@ class _Compiler:
 def compile_graph(graph: Graph) -> List[Pipeline]:
     """Compile every pipeline on the canvas. Problems are reported in each pipeline's `issues`."""
     return _Compiler(graph).compile()
+
+
+def compile_model(node: Node) -> Tuple[ModelSpec, List[Issue]]:
+    """One model widget, on its own."""
+    if node.type not in WIDGETS_BY_TYPE or WIDGETS_BY_TYPE[node.type]["output"] != "model":
+        raise ValueError("This widget isn't a model.")
+    p = Pipeline(generate_id="")
+    return _Compiler(Graph(nodes=[node]))._model(p, node), p.issues
 
 
 def run_options(pipeline: Pipeline) -> Dict[str, Any]:

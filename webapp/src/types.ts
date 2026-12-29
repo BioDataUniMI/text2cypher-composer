@@ -121,6 +121,43 @@ export interface Result {
   self_verification_reasoning: string | null;
 }
 
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+  changes?: Change[];
+  applied?: boolean;
+}
+
+/** A setting the assistant proposes to change. */
+export interface Change {
+  node_id: string;
+  field: string;
+  value: unknown;
+  before: unknown;
+  widget: string;
+  setting: string;
+}
+
+/** What the assistant is told about a pipeline's last run. */
+export interface LastResult {
+  name: string;
+  cypher: string | null;
+  error: string | null;
+  rows: number | null;
+  prompt_tokens: number | null;
+  metrics: Record<string, number>;
+  stale: boolean;
+}
+
+/** The connection saved in the app. The password never reaches the page. */
+export interface SavedConnection {
+  uri: string;
+  username: string;
+  database: string;
+  has_password: boolean;
+  remember: boolean;
+}
+
 export interface BenchmarkInfo {
   name: string;
   questions: number;
@@ -179,7 +216,16 @@ export interface LoRA {
   gradient_accumulation_steps: number;
 }
 
+/** The Fine-tuning page's form. Numbers are kept as typed, so that they can be empty for a while. */
+export interface TuningForm {
+  dataset: string;
+  testPercent: string;
+  name: string;
+  lora: Record<string, string | boolean>;
+}
+
 export interface FineTuningInfo {
+  fields: { name: keyof LoRA; label: string; min: number; max: number; step?: "any"; help?: string }[];
   missing: string[];
   gpu: string | null;
   models: string[];
