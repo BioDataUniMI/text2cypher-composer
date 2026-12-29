@@ -179,3 +179,17 @@ mark { background: #ffe2a8; color: inherit; border-radius: 3px; }
 .connection-panel h2 { font-size: 16px; }
 .actions { display: flex; gap: 8px; }
 .success { padding: 6px 10px; background: #e3f4e6; color: var(--good); border-radius: 6px; }
+
+.tutorial { position: fixed; z-index: 30; width: 320px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px #0003; }
+.tutorial h2 { font-size: 15px; padding-right: 28px; }
+.tutorial p { margin-top: 8px; }
+.tutorial .actions { align-items: center; margin-top: 14px; }
+.tutorial > .icon { position: absolute; top: 8px; right: 8px; }
+.tutorial-ring { position: fixed; z-index: 29; border: 2px solid var(--accent); border-radius: 8px; pointer-events: none; }
+.topbar > * { flex: none; }
+.topbar > select { flex: 0 1 auto; min-width: 90px; }
+.topbar > .spacer { flex: 1; }
+@media (max-width: 1150px) {
+  .topbar h1 { font-size: 0; }
+  .github { margin-right: 0; }
+}

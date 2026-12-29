@@ -1,7 +1,7 @@
 import {
   Background, Controls, ReactFlow, useEdgesState, useNodesState, useReactFlow, type Connection, type Edge,
 } from "@xyflow/react";
-import { FolderOpen, Play, Save, Square } from "lucide-react";
+import { CircleHelp, FolderOpen, Play, Save, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import {
   benchmarkProgress, compile, getBenchmarks, getCatalog, getConnection, getModels, run as askOnce, startBenchmark, stopBenchmark, toGraph,
@@ -16,6 +16,7 @@ import { FineTuning } from "./FineTuning";
 import { Inspector } from "./Inspector";
 import { download } from "./Results";
 import { saveResult } from "./save";
+import { isFirstVisit, Tutorial } from "./Tutorial";
 import type { Canvas, Catalog, Models, Params, Pipeline, Run, SavedConnection, WidgetNodeType } from "./types";
 import { CanvasContext, WidgetIcon, WidgetNode, type Status } from "./WidgetNode";
 
@@ -58,6 +59,8 @@ function Editor({ catalog }: { catalog: Catalog }) {
   const activeBenchmark = useRef<string | null>(null);
   const stopping = useRef(false);
   const [page, setPage] = useState<"pipelines" | "finetuning">("pipelines");
+  const [tutorial, setTutorial] = useState(isFirstVisit);
+  const closeTutorial = useCallback(() => setTutorial(false), []);
   const [wide, setWide] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const { screenToFlowPosition, fitView } = useReactFlow();
@@ -286,6 +289,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
           <input ref={fileInput} type="file" accept=".json,application/json" hidden onChange={openFile} />
           <button onClick={saveFile}><Save aria-hidden />Save</button>
           <span className="spacer" />
+          <button onClick={() => setTutorial(true)}><CircleHelp aria-hidden />Tutorial</button>
           <ConnectionPanel saved={connection} onChange={setConnection} />
           {busy && ready.some((p) => p.benchmark) && <button onClick={stop}><Square aria-hidden />Stop</button>}
           <button className="primary" disabled={busy || !upToDate || !ready.length} onClick={runAll}>
@@ -293,6 +297,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
           </button>
           </>}
         </header>
+        {tutorial && <Tutorial onClose={closeTutorial} />}
         {page === "finetuning" ? <FineTuning onUse={useTrained} /> : <>
         <nav className="toolbox" aria-label="Widgets">
           {catalog.categories.map((category) => (

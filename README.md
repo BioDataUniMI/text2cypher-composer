@@ -1208,6 +1208,14 @@ text2cypher-composer-app                     # opens http://127.0.0.1:8321
 `python -m text2cypher_composer.webapp` is equivalent.) Model API keys are read from the
 environment the app is started in.
 
+A short tutorial opens the first time you use the app, and again from the Tutorial button. In brief:
+
+1. Set your Neo4j connection from the top bar.
+2. Choose an example from the list, such as "Schema with rescue".
+3. Click Question and write your question; click Model to choose the LLM.
+4. Press Run, then click Cypher, Table or Chart to see the result.
+5. Add widgets from the left, and drag from one to another to connect them.
+
 Set the Neo4j connection once, with the button in the top bar: every Neo4j widget uses it for the
 fields left empty, and you can still fill them in to use another database in one pipeline. Without a
 saved connection, the `NEO4J_*` variables are used. A widget with a different address never receives
