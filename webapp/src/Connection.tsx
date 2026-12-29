@@ -56,7 +56,7 @@ export function Connection({ saved, onChange }: { saved: SavedConnection | null;
   return (
     <>
       <button className="connection" onClick={open} title={saved?.uri ? `Neo4j connection: ${saved.uri}` : "Set the Neo4j connection"}>
-        <Database aria-hidden /><span>{saved?.uri ? saved.database || "Neo4j" : "Connect Neo4j"}</span>
+        <Database aria-hidden /><span>{saved?.uri ? saved.database || "Neo4j" : "Neo4j endpoint"}</span>
       </button>
       <dialog ref={dialog} className="connection-panel" aria-labelledby={`${id}-title`} onClick={(e) => e.target === dialog.current && dialog.current!.close()}>
         <form onSubmit={submit}>
