@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 from ..core import run
 from ..evaluation import evaluate_technique
 from ..rag import RAGDataset
-from . import benchmark, finetune
+from . import benchmark, connection, finetune
 from .catalog import CATEGORIES, WIDGETS
 from .compare import compare_results
 from .compiler import MODEL_OPTIONS, Graph, Pipeline, compile_graph, run_options, to_python
@@ -46,6 +46,14 @@ class RunRequest(BaseModel):
 class Endpoint(BaseModel):
     base_url: str
     api_key: str = ""
+
+
+class Connection(BaseModel):
+    uri: str
+    username: str = ""
+    password: Optional[str] = None  # None keeps the saved one
+    database: str = ""
+    remember: bool = True
 
 
 class Upload(BaseModel):
@@ -207,6 +215,9 @@ def describe(pipeline: Pipeline) -> Dict[str, Any]:
 
 
 def _compile(graph: Graph) -> Any:
+    for node in graph.nodes:
+        if node.type == "neo4j":
+            node.params = connection.fill(node.params)
     try:
         return compile_graph(graph)
     except ValueError as e:
@@ -244,6 +255,28 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
     @app.post("/api/endpoint-models")
     def endpoint_models(endpoint: Endpoint) -> Dict[str, Any]:
         return list_endpoint_models(endpoint.base_url.strip(), endpoint.api_key)
+
+    @app.get("/api/connection")
+    def saved_connection() -> Dict[str, Any]:
+        return connection.describe()
+
+    @app.post("/api/connection")
+    def save_connection(new: Connection) -> Dict[str, Any]:
+        checked(connection.save, new.model_dump(exclude={"remember"}), new.remember)
+        return connection.describe()
+
+    @app.post("/api/connection/test")
+    def test_connection() -> Dict[str, Any]:
+        try:
+            connect(connection.load()).query("RETURN 1")
+        except Exception as e:  # wrong address, credentials or database name, no network...
+            return {"error": str(e) or type(e).__name__}
+        return {"error": None}
+
+    @app.post("/api/connection/forget")
+    def forget_connection() -> Dict[str, Any]:
+        connection.forget()
+        return connection.describe()
 
     @app.post("/api/compile")
     def compile_(graph: Graph) -> Dict[str, Any]:

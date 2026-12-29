@@ -1206,7 +1206,12 @@ text2cypher-composer-app                     # opens http://127.0.0.1:8321
 
 (`--port` changes the port, `--no-browser` doesn't open the browser;
 `python -m text2cypher_composer.webapp` is equivalent.) Model API keys are read from the
-environment the app is started in; Neo4j fields left empty fall back to the `NEO4J_*` variables.
+environment the app is started in.
+
+Set the Neo4j connection once, with the button in the top bar: every Neo4j widget uses it for the
+fields left empty, and you can still fill them in to use another database in one pipeline. Without a
+saved connection, the `NEO4J_*` variables are used. A widget with a different address never receives
+the saved password.
 
 - **The technique follows from the connections.** A Schema widget and a Retriever connected to
   Generate Cypher make `"Schema+RAG"`; with neither it's `"vanilla"`. RAG judge, Rescue, Cascade,
@@ -1249,7 +1254,9 @@ environment the app is started in; Neo4j fields left empty fall back to the `NEO
 
 The app only accepts requests from your own computer, and opens Neo4j sessions in read mode, so
 generated queries that try to write are refused. A database user with read-only permissions is
-still the safest choice. Passwords are never written to saved pipelines or exported code. Uploaded
+still the safest choice. Passwords are never written to saved pipelines or exported code. The saved
+connection's password is stored unencrypted in a file only your user account can read (on Windows, with
+your folder's permissions), unless you choose not to remember it. The connection, uploaded
 benchmarks and trained models are kept in `~/.text2cypher-composer` (`TEXT2CYPHER_COMPOSER_HOME`
 changes the folder).
 

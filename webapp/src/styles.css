@@ -171,3 +171,11 @@ mark { background: #ffe2a8; color: inherit; border-radius: 3px; }
 .state.done { color: var(--good); }
 .state.failed { color: var(--bad); }
 .state.stopped { color: var(--muted); }
+
+.connection span { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connection-panel { width: 380px; max-width: calc(100vw - 28px); margin: 56px 14px auto auto; padding: 16px; color: inherit; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px #0003; }
+.connection-panel::backdrop { background: #0002; }
+.connection-panel form { display: flex; flex-direction: column; gap: 12px; }
+.connection-panel h2 { font-size: 16px; }
+.actions { display: flex; gap: 8px; }
+.success { padding: 6px 10px; background: #e3f4e6; color: var(--good); border-radius: 6px; }

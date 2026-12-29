@@ -1,4 +1,4 @@
-import type { BenchmarkInfo, BenchmarkRun, Canvas, Catalog, Comparison, FineTuningInfo, LoRA, Models, Pipeline, Result, Row, Split, Training } from "./types";
+import type { BenchmarkInfo, BenchmarkRun, Canvas, Catalog, Comparison, FineTuningInfo, LoRA, Models, Pipeline, Result, Row, SavedConnection, Split, Training } from "./types";
 
 async function send(path: string, body?: unknown): Promise<Response> {
   let response: Response;
@@ -62,3 +62,9 @@ export const getTrainings = () => request<Training[]>("/api/finetune/runs");
 export const startTraining = (settings: { name: string; dataset: string; test_percent: number; training: LoRA }) =>
   request<Training>("/api/finetune/runs", settings);
 export const stopTraining = (name: string) => request<object>(`/api/finetune/runs/${encodeURIComponent(name)}/stop`, {});
+
+export const getConnection = () => request<SavedConnection>("/api/connection");
+export const saveConnection = (c: { uri: string; username: string; password: string | null; database: string; remember: boolean }) =>
+  request<SavedConnection>("/api/connection", c);
+export const testConnection = () => request<{ error: string | null }>("/api/connection/test", {});
+export const forgetConnection = () => request<SavedConnection>("/api/connection/forget", {});

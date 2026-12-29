@@ -87,7 +87,7 @@ WIDGETS: List[Dict[str, Any]] = [
     ),
     _widget(
         "neo4j", "Neo4j", "Input",
-        "The graph database. Fields left empty fall back to the NEO4J_* environment variables.",
+        "The graph database. Empty fields use the connection saved in the top bar or, without one, the NEO4J_* environment variables.",
         output="database",
         fields=[
             _field("uri", "URI", "text", "", placeholder="neo4j+s://host:7687"),

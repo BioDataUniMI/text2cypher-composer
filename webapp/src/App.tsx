@@ -4,18 +4,19 @@ import {
 import { FolderOpen, Play, Save, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import {
-  benchmarkProgress, compile, getBenchmarks, getCatalog, getModels, run as askOnce, startBenchmark, stopBenchmark, toGraph,
+  benchmarkProgress, compile, getBenchmarks, getCatalog, getConnection, getModels, run as askOnce, startBenchmark, stopBenchmark, toGraph,
 } from "./api";
 import {
   addFile, canConnect, deserialize, isModified, loadSource, makeEdge, makeNode, restore, restoreFiles, restoreSource, serialize,
   store, storeFiles, storeSource, TEMPLATE_NAMES, type Source, type Widgets,
 } from "./canvas";
 import { GitHubMark, Logo } from "./brand";
+import { Connection as ConnectionPanel } from "./Connection";
 import { FineTuning } from "./FineTuning";
 import { Inspector } from "./Inspector";
 import { download } from "./Results";
 import { saveResult } from "./save";
-import type { Canvas, Catalog, Models, Params, Pipeline, Run, WidgetNodeType } from "./types";
+import type { Canvas, Catalog, Models, Params, Pipeline, Run, SavedConnection, WidgetNodeType } from "./types";
 import { CanvasContext, WidgetIcon, WidgetNode, type Status } from "./WidgetNode";
 
 const nodeTypes = { widget: WidgetNode };
@@ -49,6 +50,10 @@ function Editor({ catalog }: { catalog: Catalog }) {
   useEffect(() => {
     getModels().then(setModels, (e) => setModels({ groups: [], errors: [message(e)] }));
   }, []);
+  const [connection, setConnection] = useState<SavedConnection | null>(null);
+  useEffect(() => {
+    getConnection().then(setConnection, (e) => setError(message(e)));
+  }, []);
   const savedContent = useRef("");
   const activeBenchmark = useRef<string | null>(null);
   const stopping = useRef(false);
@@ -76,7 +81,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
       current = false;
       clearTimeout(timer);
     };
-  }, [signature]);
+  }, [signature, connection]);
   useEffect(() => {
     const timer = setTimeout(() => store({ nodes, edges }, widgets), 400);
     return () => clearTimeout(timer);
@@ -281,6 +286,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
           <input ref={fileInput} type="file" accept=".json,application/json" hidden onChange={openFile} />
           <button onClick={saveFile}><Save aria-hidden />Save</button>
           <span className="spacer" />
+          <ConnectionPanel saved={connection} onChange={setConnection} />
           {busy && ready.some((p) => p.benchmark) && <button onClick={stop}><Square aria-hidden />Stop</button>}
           <button className="primary" disabled={busy || !upToDate || !ready.length} onClick={runAll}>
             <Play aria-hidden />{busy ? "Running…" : ready.length > 1 ? `Run ${ready.length} pipelines` : "Run"}
@@ -313,7 +319,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
           {!nodes.length && <p className="empty">Drag widgets here, or choose a pipeline from the list above.</p>}
         </main>
         {node ? (
-          <Inspector key={node.id} node={node} widget={widgets.get(node.data.type)!} catalog={catalog} models={models} pipelines={pipelines} runs={runs}
+          <Inspector key={node.id} node={node} widget={widgets.get(node.data.type)!} catalog={catalog} models={models} connection={connection} pipelines={pipelines} runs={runs}
             names={context.captions} wide={wide} onWide={setWide}
             onChange={(params) => setNodes((all) => all.map((n) => (n.id === node.id ? { ...n, data: { ...n.data, params } } : n)))}
             onSave={(run, id) => save(node.data.type, node.data.params, run, id)}

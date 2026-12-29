@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from langchain_core.runnables import RunnableLambda  # noqa: E402
 
 from text2cypher_composer import Text2CypherResult, list_schema_modes, run  # noqa: E402
-from text2cypher_composer.webapp import cli, server  # noqa: E402
+from text2cypher_composer.webapp import cli, connection, server  # noqa: E402
 from text2cypher_composer.webapp.catalog import WIDGETS  # noqa: E402
 from text2cypher_composer.webapp.compiler import Graph, compile_graph, run_options, to_python  # noqa: E402
 from text2cypher_composer.webapp.server import create_app, make_read_only, to_jsonable  # noqa: E402
@@ -30,6 +30,13 @@ BASE_EDGES = ["q>g", "m>g", "db>g"]
 SCHEMA = {"s": ("schema", {"schema_mode": "exact_match"})}
 SCHEMA_EDGES = ["db>s", "s>g"]
 RAG = {"d": ("dataset", {"root": "/data"}), "r": ("retriever", {})}
+
+
+@pytest.fixture(autouse=True)
+def app_folder(monkeypatch, tmp_path):
+    """Keep the tests away from the user's own saved files."""
+    monkeypatch.setenv("TEXT2CYPHER_COMPOSER_HOME", str(tmp_path))
+    monkeypatch.setattr(connection, "_session", {})
 
 
 def graph(nodes=None, edges=()):
@@ -808,3 +815,70 @@ def test_training_process_reports_success_and_failure(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         train.main(tmp_path)
     assert json.loads((tmp_path / "progress.json").read_text())["error"] == "RuntimeError: out of memory"
+
+
+# --- saved Neo4j connection ----------------------------------------------------------------
+
+SAVED = {"uri": "bolt://mine", "username": "me", "password": "s3cret", "database": "genes"}
+ALL_OF_IT = {k: SAVED[k] for k in ("uri", "username", "password", "database")}
+
+
+def test_saved_connection_never_shows_its_password(client, tmp_path):
+    assert client.get("/api/connection").json()["uri"] == ""
+    response = client.post("/api/connection", json=SAVED)
+    assert response.json() == {"uri": "bolt://mine", "username": "me", "database": "genes", "has_password": True, "remember": True}
+    assert "s3cret" not in response.text + client.get("/api/connection").text
+    if os.name == "posix":
+        assert (tmp_path / "connection.json").stat().st_mode & 0o777 == 0o600
+    client.post("/api/connection/forget", json={})
+    assert not (tmp_path / "connection.json").exists() and connection.load() == {}
+    assert client.post("/api/connection", json={"uri": " "}).status_code == 400
+
+
+@pytest.mark.parametrize(
+    "own, used",
+    [
+        ({}, ALL_OF_IT),
+        ({"uri": "", "password": None}, ALL_OF_IT),
+        ({"uri": "bolt://mine/", "database": "other"}, {**ALL_OF_IT, "uri": "bolt://mine/", "database": "other"}),
+        ({"password": "own"}, {**ALL_OF_IT, "password": "own"}),
+        ({"username": "you"}, {"uri": "bolt://mine", "username": "you", "database": "genes"}),
+        ({"uri": "bolt://theirs"}, {"uri": "bolt://theirs"}),  # never sends the password elsewhere
+        ({"uri": "bolt://theirs", "username": "me"}, {"uri": "bolt://theirs", "username": "me"}),
+    ],
+)
+def test_widgets_fall_back_to_the_saved_connection(client, own, used):
+    client.post("/api/connection", json=SAVED)
+    with patch.object(server, "connect") as connect, patch.object(server, "run", side_effect=RuntimeError):
+        client.post("/api/run", json={"graph": graph({"db": ("neo4j", own)}), "generate_id": "g"})
+    connect.assert_called_once_with(used)
+
+
+def test_saved_password_is_not_in_the_exported_code(client):
+    client.post("/api/connection", json=SAVED)
+    code = client.post("/api/compile", json=graph({"db": ("neo4j", {})})).json()["pipelines"][0]["code"]
+    assert "bolt://mine" in code and "NEO4J_PASSWORD" in code and "s3cret" not in code
+
+
+def test_password_can_last_only_until_the_app_is_closed(client, tmp_path):
+    assert client.post("/api/connection", json={**SAVED, "remember": False}).json()["has_password"]
+    assert "s3cret" not in (tmp_path / "connection.json").read_text()
+    assert connection.load() == ALL_OF_IT
+    connection._session.clear()  # a restart
+    assert "password" not in connection.load()
+
+
+def test_password_is_kept_only_for_the_same_server_and_user(client):
+    client.post("/api/connection", json=SAVED)
+    keep = {**SAVED, "password": None}
+    assert client.post("/api/connection", json={**keep, "database": "b"}).json()["has_password"]
+    assert not client.post("/api/connection", json={**keep, "uri": "bolt://other"}).json()["has_password"]
+
+
+def test_connection_test_reports_the_reason(client):
+    client.post("/api/connection", json=SAVED)
+    with patch.object(server, "connect") as connect:
+        assert client.post("/api/connection/test", json={}).json() == {"error": None}
+        connect.assert_called_once_with(ALL_OF_IT)
+        connect.side_effect = ValueError("wrong password")
+        assert client.post("/api/connection/test", json={}).json() == {"error": "wrong password"}
