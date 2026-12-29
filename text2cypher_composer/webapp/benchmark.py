@@ -27,8 +27,13 @@ MAX_JOBS = 10
 ABANDONED_SECONDS = 300
 
 
+def app_home() -> Path:
+    """Where the app keeps its files."""
+    return Path(os.environ.get("TEXT2CYPHER_COMPOSER_HOME", Path.home() / ".text2cypher-composer")).absolute()
+
+
 def home() -> Path:
-    return Path(os.environ.get("TEXT2CYPHER_COMPOSER_HOME", Path.home() / ".text2cypher-composer")) / "benchmarks"
+    return app_home() / "benchmarks"
 
 
 def _safe(name: str) -> str:
@@ -87,9 +92,13 @@ def save(files: Dict[str, str]) -> Dict[str, Any]:
     rows = parse(files)
     names = [Path(f).stem for f in files]
     name = _safe(names[0] if len(names) == 1 else f"{names[0]} + {len(names) - 1} more")
+    write(name, rows)
+    return {"name": name, "questions": len(rows)}
+
+
+def write(name: str, rows: List[Dict[str, Any]]) -> None:
     home().mkdir(parents=True, exist_ok=True)
     path_of(name).write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"name": name, "questions": len(rows)}
 
 
 def path_of(name: str) -> Path:

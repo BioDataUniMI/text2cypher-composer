@@ -165,3 +165,47 @@ export interface Run {
 
 export type WidgetNodeType = Node<{ params: Params }, "widget"> & { data: { type: string; params: Params } };
 export type Canvas = { nodes: WidgetNodeType[]; edges: Edge[] };
+
+/** The training settings, named as in the library's LoRATrainingConfig. */
+export interface LoRA {
+  base_model: string;
+  load_in_4bit: boolean;
+  num_train_epochs: number;
+  learning_rate: number;
+  lora_r: number;
+  lora_alpha: number;
+  max_length: number;
+  per_device_train_batch_size: number;
+  gradient_accumulation_steps: number;
+}
+
+export interface FineTuningInfo {
+  missing: string[];
+  gpu: string | null;
+  models: string[];
+  defaults: LoRA;
+}
+
+export interface Split {
+  train: number;
+  test: number;
+  dropped: number;
+}
+
+export interface Training {
+  name: string;
+  dataset: string;
+  examples: number;
+  test_benchmark: string | null;
+  training: LoRA;
+  status: "running" | "done" | "stopped" | "failed";
+  phase: string | null;
+  error: string | null;
+  log: string;
+  step: number;
+  steps: number;
+  seconds: number;
+  seconds_left: number | null;
+  losses: { step: number; loss: number }[];
+  adapter_path: string | null;
+}

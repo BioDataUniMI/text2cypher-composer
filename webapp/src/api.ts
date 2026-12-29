@@ -1,4 +1,4 @@
-import type { BenchmarkInfo, BenchmarkRun, Canvas, Catalog, Comparison, Models, Pipeline, Result, Row } from "./types";
+import type { BenchmarkInfo, BenchmarkRun, Canvas, Catalog, Comparison, FineTuningInfo, LoRA, Models, Pipeline, Result, Row, Split, Training } from "./types";
 
 async function send(path: string, body?: unknown): Promise<Response> {
   let response: Response;
@@ -13,6 +13,8 @@ async function send(path: string, body?: unknown): Promise<Response> {
   }
   if (!response.ok) {
     const detail = (await response.json().catch(() => null))?.detail;
+    // a list describes the values that were refused
+    if (Array.isArray(detail)) throw new Error(detail.map((d) => `${d.loc?.at(-1)}: ${d.msg}`).join("\n"));
     throw new Error(typeof detail === "string" ? detail : `The server answered with error ${response.status}.`);
   }
   return response;
@@ -51,3 +53,12 @@ export const stopBenchmark = (id: string) => request<object>(`/api/benchmark-run
 export const benchmarkReport = (id: string) => request<Row[]>(`/api/benchmark-runs/${id}/report`);
 export const benchmarkExcel = async (id: string) => (await send(`/api/benchmark-runs/${id}/report?format=xlsx`)).blob();
 export const excel = async (rows: Row[]) => (await send("/api/excel", { rows })).blob();
+
+export const getFineTuning = () => request<FineTuningInfo>("/api/finetune");
+export const splitDataset = (dataset: string, testPercent: number) => request<Split>("/api/finetune/split", { dataset, test_percent: testPercent });
+export const exportChat = async (dataset: string, testPercent: number) =>
+  (await send("/api/finetune/jsonl", { dataset, test_percent: testPercent })).blob();
+export const getTrainings = () => request<Training[]>("/api/finetune/runs");
+export const startTraining = (settings: { name: string; dataset: string; test_percent: number; training: LoRA }) =>
+  request<Training>("/api/finetune/runs", settings);
+export const stopTraining = (name: string) => request<object>(`/api/finetune/runs/${encodeURIComponent(name)}/stop`, {});

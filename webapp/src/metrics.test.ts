@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { emptyTruths, levels, metrics, pairs } from "./metrics";
+import { duration, emptyTruths, levels, metrics, pairs } from "./metrics";
 import type { BenchmarkRow } from "./types";
 
 const row = (question: string, pass: boolean, extra: Partial<BenchmarkRow> = {}) =>
@@ -21,4 +21,8 @@ test("levels and empty ground truths are found", () => {
   const rows = [row("a", true, { level: "1hop" }), row("b", true, { level: "2hop", gold_rows: 0 }), row("c", true)];
   expect(levels(rows)).toEqual(["1hop", "2hop"]);
   expect(emptyTruths(rows).map((r) => r.question)).toEqual(["b"]);
+});
+
+test("durations are readable", () => {
+  expect([5, 59.4, 60, 3599, 3600, 11100].map(duration)).toEqual(["5 s", "59 s", "1 min", "1 h", "1 h", "3 h 5 min"]);
 });

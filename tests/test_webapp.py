@@ -1,4 +1,6 @@
 import inspect
+import json
+import os
 import re
 from unittest.mock import MagicMock, patch
 
@@ -705,3 +707,104 @@ def test_save_widgets_go_after_the_last_step():
     nodes = {"re": ("rescue", {}), "sd": ("save_data", {})}
     assert compile_one(nodes, ["g>re", "re>sd"]).issues == []
     assert "sd" in [i for i, _ in messages(compile_one(nodes, ["g>re", "g>sd"]))]
+
+
+# --- fine-tuning ---------------------------------------------------------------------------
+
+LORA = {"base_model": "tiny", "load_in_4bit": False}
+
+
+@pytest.fixture
+def dataset(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("TEXT2CYPHER_COMPOSER_HOME", str(tmp_path))
+    rows = lambda level: [{"question": f"{level} {i}", "cypher": f"RETURN '{level}{i}'"} for i in range(20)]  # noqa: E731
+    files = {f"{level}.json": json.dumps(rows(level)) for level in ("1hop", "2hop")}
+    return client.post("/api/benchmarks", json={"files": files}).json()["name"]
+
+
+@pytest.fixture
+def spawned(monkeypatch):
+    """Pretend the libraries are installed, and record the processes instead of starting them."""
+    from text2cypher_composer.webapp import finetune
+
+    popen = MagicMock()
+    monkeypatch.setattr(finetune, "missing_libraries", lambda *a: [])
+    monkeypatch.setattr(finetune, "gpu", lambda: None)
+    monkeypatch.setattr(finetune.subprocess, "Popen", popen)
+    return popen
+
+
+def test_training_and_test_examples_never_overlap(client, dataset):
+    from text2cypher_composer.webapp import benchmark, finetune
+
+    rows = benchmark.load(dataset, None).to_dict("records")
+    _, test, _ = finetune.split(dataset, 10)
+    benchmark.write("repeated", [*rows, {"question": "reworded", "cypher": test["cypher"][0], "level": "3hop"}])
+    train, test, dropped = finetune.split("repeated", 10)
+    assert len(train) + len(test) + dropped == 41
+    assert not set(train["question"]) & set(test["question"]) and not set(train["cypher"]) & set(test["cypher"])
+    assert client.post("/api/finetune/split", json={"dataset": dataset}).json() == {"train": 36, "test": 4, "dropped": 0}
+    assert client.post("/api/finetune/split", json={"dataset": dataset, "test_percent": 0}).json()["train"] == 40
+    assert client.post("/api/finetune/split", json={"dataset": "nope"}).status_code == 400
+
+
+def test_chat_export_leaves_the_test_set_out(client, dataset):
+    lines = client.post("/api/finetune/jsonl", json={"dataset": dataset}).text.splitlines()
+    assert len(lines) == 36
+    assert [m["role"] for m in json.loads(lines[0])["messages"]] == ["system", "user", "assistant"]
+
+
+def test_training_is_started_followed_and_stopped(client, dataset, spawned, tmp_path):
+    from text2cypher_composer.webapp import finetune
+
+    body = {"name": "my/model", "dataset": dataset, "training": LORA}
+    run = client.post("/api/finetune/runs", json=body).json()
+    folder = tmp_path / "finetuned" / "my_model"
+    assert run["status"] == "running" and run["examples"] == 36 and run["adapter_path"] is None
+    assert spawned.call_args.args[0][1:] == ["-m", "text2cypher_composer.webapp.train", str(folder)]
+    assert {"name": "my_model test set", "questions": 4} in client.get("/api/benchmarks").json()
+    assert "Another training" in client.post("/api/finetune/runs", json={**body, "name": "b"}).json()["detail"]
+
+    client.post("/api/finetune/runs/my_model/stop", json={})
+    assert (folder / "stop").exists()
+    assert client.get("/api/finetune/runs").json()[0]["phase"] == "Stopping"
+    assert client.post("/api/finetune/runs/nope/stop", json={}).status_code == 400
+
+    finetune.write_json(folder / "progress.json", {"status": "done"})
+    assert client.get("/api/finetune/runs").json()[0]["adapter_path"] == str(folder / "adapter")
+    assert "already a training" in client.post("/api/finetune/runs", json=body).json()["detail"]
+
+
+def test_training_that_died_is_reported(client, dataset, spawned, tmp_path):
+    client.post("/api/finetune/runs", json={"name": "m", "dataset": dataset, "training": LORA})
+    os.utime(tmp_path / "finetuned" / "m" / "alive", (0, 0))
+    (tmp_path / "finetuned" / "m" / "log.txt").write_text("Killed")
+    run = client.get("/api/finetune/runs").json()[0]
+    assert run["status"] == "failed" and "unexpectedly" in run["error"] and run["log"] == "Killed"
+
+
+@pytest.mark.parametrize("change", [{"name": " "}, {"training": {"base_model": ""}}, {"training": {"base_model": "m", "load_in_4bit": True}}])
+def test_impossible_trainings_are_refused(client, dataset, spawned, change):
+    body = {"name": "m", "dataset": dataset, "training": LORA, **change}
+    assert client.post("/api/finetune/runs", json=body).status_code == 400
+    assert client.post("/api/finetune/runs", json={**body, "training": {**LORA, "num_train_epochs": 0}}).status_code == 422
+    spawned.assert_not_called()
+
+
+def test_training_process_reports_success_and_failure(monkeypatch, tmp_path):
+    from text2cypher_composer.webapp import finetune, train
+
+    (tmp_path / "train.json").write_text('[{"question": "q", "cypher": "c"}]')
+    finetune.write_json(tmp_path / "config.json", {"training": {"base_model": "tiny", "lora_r": 4}})
+    monkeypatch.setattr(train, "make_callback", lambda p: "callback")
+    monkeypatch.setattr(train.Progress, "watch", lambda self: None)
+    lora = MagicMock()
+    monkeypatch.setattr(train, "finetune_lora", lora)
+    assert train.main(tmp_path) == 0
+    config = lora.call_args.args[1]
+    assert (config.base_model, config.lora_r, config.output_dir) == ("tiny", 4, str(tmp_path / "adapter"))
+    assert json.loads((tmp_path / "progress.json").read_text())["status"] == "done"
+    lora.side_effect = RuntimeError("out of memory")
+    with pytest.raises(RuntimeError):
+        train.main(tmp_path)
+    assert json.loads((tmp_path / "progress.json").read_text())["error"] == "RuntimeError: out of memory"

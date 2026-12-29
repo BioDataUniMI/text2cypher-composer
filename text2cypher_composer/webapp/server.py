@@ -19,12 +19,12 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from langchain_community.graphs import Neo4jGraph
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..core import run
 from ..evaluation import evaluate_technique
 from ..rag import RAGDataset
-from . import benchmark
+from . import benchmark, finetune
 from .catalog import CATEGORIES, WIDGETS
 from .compare import compare_results
 from .compiler import MODEL_OPTIONS, Graph, Pipeline, compile_graph, run_options, to_python
@@ -56,6 +56,30 @@ class Rows(BaseModel):
     rows: List[Dict[str, Any]]
 
 
+class Split(BaseModel):
+    dataset: str
+    test_percent: float = Field(10, ge=0, le=90)
+
+
+class LoRA(BaseModel):
+    """The `LoRATrainingConfig` fields the interface offers."""
+
+    base_model: str
+    load_in_4bit: bool = True
+    num_train_epochs: int = Field(3, ge=1, le=100)
+    learning_rate: float = Field(2e-4, gt=0, le=1)
+    lora_r: int = Field(16, ge=1, le=512)
+    lora_alpha: int = Field(32, ge=1, le=1024)
+    max_length: int = Field(512, ge=32, le=32768)
+    per_device_train_batch_size: int = Field(2, ge=1, le=256)
+    gradient_accumulation_steps: int = Field(8, ge=1, le=256)
+
+
+class Training(Split):
+    name: str
+    training: LoRA
+
+
 class QueryResult(BaseModel):
     cypher: str
     rows: List[Dict[str, Any]]
@@ -82,6 +106,7 @@ def make_read_only(driver: Any) -> None:
 _connections: "OrderedDict[Tuple[Tuple[str, str], ...], Neo4jGraph]" = OrderedDict()
 _connections_lock = threading.Lock()
 _chroma_lock = threading.Lock()
+_training_lock = threading.Lock()
 
 
 def connect(database: Dict[str, str]) -> Neo4jGraph:
@@ -292,6 +317,44 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
     @app.post("/api/excel")
     def excel(data: Rows) -> Response:
         return Response(benchmark.to_excel(data.rows), media_type=EXCEL)
+
+    def checked(action: Any, *args: Any) -> Any:
+        try:
+            return action(*args)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.get("/api/finetune")
+    def finetune_status() -> Dict[str, Any]:
+        return {
+            "missing": finetune.missing_libraries(),
+            "gpu": finetune.gpu(),
+            "models": finetune.SUGGESTED_MODELS,
+            "defaults": LoRA(base_model=finetune.DEFAULT_BASE_MODEL).model_dump(),
+        }
+
+    @app.post("/api/finetune/split")
+    def finetune_split(request: Split) -> Dict[str, Any]:
+        train, test, dropped = checked(finetune.split, request.dataset, request.test_percent)
+        return {"train": len(train), "test": len(test), "dropped": dropped}
+
+    @app.post("/api/finetune/jsonl")
+    def finetune_jsonl(request: Split) -> Response:
+        return Response(checked(finetune.chat_jsonl, request.dataset, request.test_percent), media_type="application/jsonl")
+
+    @app.get("/api/finetune/runs")
+    def finetune_runs() -> List[Dict[str, Any]]:
+        return to_jsonable(finetune.list_runs())
+
+    @app.post("/api/finetune/runs")
+    def start_finetune(request: Training) -> Dict[str, Any]:
+        with _training_lock:
+            return to_jsonable(checked(finetune.start, request.name, request.dataset, request.test_percent, request.training.model_dump()))
+
+    @app.post("/api/finetune/runs/{name}/stop")
+    def stop_finetune(name: str) -> Dict[str, Any]:
+        checked(finetune.stop, name)
+        return {}
 
     @app.post("/api/compare")
     def compare(request: CompareRequest) -> Dict[str, Any]:

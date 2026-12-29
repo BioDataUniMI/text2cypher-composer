@@ -1,6 +1,7 @@
 """Preparing a fine-tuning dataset: load leveled gold files, split off a test
 set, and export it either for `finetuning.finetune_lora` (a local JSON file)
-or for OpenAI's fine-tuning GUI (a ready-to-upload chat-format `.jsonl`).
+or for hosted services that take OpenAI's chat format (a `.jsonl`; OpenAI's own
+fine-tuning closed on 15 December 2026).
 
 Ported from the miRNAKG evaluation notebooks' `FTdataset` preparation cells
 (e.g. `bio2C/evaluating_text2cypher/evaluating_text2cypher_gpt.ipynb`).
@@ -100,11 +101,11 @@ def build_gpt_finetune_jsonl(
     system_prompt: str = SYSTEM_MESSAGE,
     add_system: bool = True,
 ) -> GPTFinetuneJSONL:
-    """Write a chat-format `.jsonl` ready to upload to the OpenAI fine-tuning GUI.
+    """Write a chat-format `.jsonl` for hosted fine-tuning services.
 
     Each row becomes one `{"messages": [...]}` line: an optional system
     message, the question as the user turn, and the gold Cypher as the
-    assistant turn — the format OpenAI's fine-tuning UI expects for chat
+    assistant turn — the format OpenAI introduced for chat
     models.
     """
     if question_col not in df.columns or cypher_col not in df.columns:

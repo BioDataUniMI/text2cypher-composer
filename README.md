@@ -957,9 +957,8 @@ train_df, test_df = split_finetune_dataset(df, test_frac=0.10, random_state=42)
 ```
 
 **2. Export it.** `write_local_finetune_dataset` writes the format `finetune_lora` reads back in;
-`build_gpt_finetune_jsonl` writes a chat-format `.jsonl` ready to upload to
-[OpenAI's fine-tuning GUI](https://platform.openai.com/finetune) — one `{"messages": [...]}` line
-per example, with an optional system message:
+`build_gpt_finetune_jsonl` writes a chat-format `.jsonl`, one `{"messages": [...]}` line per example
+with an optional system message, for hosted fine-tuning services that take OpenAI's format:
 
 ```python
 from text2cypher_composer import write_local_finetune_dataset, build_gpt_finetune_jsonl
@@ -968,8 +967,10 @@ write_local_finetune_dataset(train_df, "FTdataset_local.json")
 build_gpt_finetune_jsonl(train_df, "FTdataset_GPTviaGUI.jsonl")
 ```
 
-The resulting `ft:...` model id from the GPT GUI plugs straight into `run(model="ft:...")`, like
-any other OpenAI model id.
+**OpenAI's own fine-tuning has [closed](https://developers.openai.com/api/docs/deprecations)**: since
+15 December 2026 no new jobs can be created. Existing `ft:...` models still work with
+`run(model="ft:...")` until their base model is shut down: 14 January 2027 for those based on GPT-4o,
+GPT-4o mini, GPT-4.1 and GPT-4.1 mini.
 
 **3. Or LoRA-finetune a local model yourself**, e.g. LLaMA — `finetune_lora` needs the optional
 `finetune` extra (`pip install "text2cypher-composer[finetune]"`: torch, transformers, peft,
@@ -999,6 +1000,8 @@ result = run(
 
 `LoRATrainingConfig` defaults match the notebook (4-bit-quantized `meta-llama/Llama-3.1-8B`,
 LoRA rank 16 on the attention/MLP projections, 3 epochs) — override any field to change them.
+`finetune_lora(..., callbacks=[...])` takes `transformers.TrainerCallback`s, to follow a training's
+progress.
 `load_finetuned_model` (or a `HuggingFacePipeline` you build yourself, fine-tuned or not) works
 the same "bring your own `Runnable`" way `model` already supports for any non-OpenAI chat model.
 
@@ -1227,6 +1230,14 @@ environment the app is started in; Neo4j fields left empty fall back to the `NEO
   [`evaluate_technique`](#bulk-evaluation), and points out ground truths that fail or return nothing.
   Table lists every question; Compare shows which questions only one pipeline gets right. You can
   limit the run to a random sample, always the same one, and stop it keeping the results so far.
+- **Fine-tuning.** The Fine-tuning page trains a LoRA adapter with [`finetune_lora`](#fine-tuning-your-own-model)
+  on uploaded questions and queries. It keeps a part of every level for testing, shows progress and
+  loss, and adds the trained model to the canvas. The test part becomes a benchmark: training
+  examples sharing a question or a query with it are left out. Trainings go on when the app is closed.
+  It needs the `finetune` extra and, realistically, an NVIDIA GPU. To use a server's GPU, start the app there with
+  `--no-browser`, run `ssh -L 8321:127.0.0.1:8321 user@server` on your computer and open
+  `http://127.0.0.1:8321`. The training examples can also be downloaded in chat format, for hosted
+  services.
 - **Saving results.** Save data (CSV, Excel, JSON), Save chart (PNG, SVG) and Save run (a JSON file with
   the result, the pipeline and its Python code) download files on request or after every run.
 - **Save and Open** at the top store the pipeline itself, as a JSON file. The list at the top holds the examples and the files you opened,
@@ -1239,8 +1250,8 @@ environment the app is started in; Neo4j fields left empty fall back to the `NEO
 The app only accepts requests from your own computer, and opens Neo4j sessions in read mode, so
 generated queries that try to write are refused. A database user with read-only permissions is
 still the safest choice. Passwords are never written to saved pipelines or exported code. Uploaded
-benchmarks are kept in `~/.text2cypher-composer/benchmarks` (`TEXT2CYPHER_COMPOSER_HOME` changes the
-folder).
+benchmarks and trained models are kept in `~/.text2cypher-composer` (`TEXT2CYPHER_COMPOSER_HOME`
+changes the folder).
 
 ## Contributing
 

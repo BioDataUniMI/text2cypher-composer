@@ -149,3 +149,22 @@ mark { background: #ffe2a8; color: inherit; border-radius: 3px; }
 .grid { stroke: #ebeae6; }
 .axis { stroke: #b9b8b2; }
 .tip { position: absolute; z-index: 5; max-width: 190px; padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 2px 8px #0002; font-size: 12.5px; pointer-events: none; overflow-wrap: anywhere; }
+
+.pages { display: flex; gap: 2px; margin-right: 8px; padding: 2px; background: var(--panel); border-radius: 8px; }
+.pages button { border-color: transparent; background: none; padding: 4px 10px; }
+.pages button[aria-current] { background: var(--surface); border-color: var(--line); font-weight: 500; }
+.app.finetuning { grid: "top" auto "page" minmax(0, 1fr) / minmax(0, 1fr); }
+.page { grid-area: page; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); align-content: start; gap: 24px 48px; max-width: 1200px; width: 100%; margin: 0 auto; padding: 24px; }
+.page h2 { font-size: 18px; }
+.page h3 { font-size: 14px; }
+.column, .page section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.page section { border-top: 1px solid var(--line); padding-top: 14px; }
+.page li { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.page .toolbar { margin: 0; gap: 12px; }
+.page code { font: 12.5px ui-monospace, monospace; overflow-wrap: anywhere; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; padding-top: 6px; }
+.path { overflow-wrap: anywhere; }
+.state { font-weight: 500; }
+.state.done { color: var(--good); }
+.state.failed { color: var(--bad); }
+.state.stopped { color: var(--muted); }

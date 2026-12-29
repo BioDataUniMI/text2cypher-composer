@@ -11,6 +11,7 @@ import {
   store, storeFiles, storeSource, TEMPLATE_NAMES, type Source, type Widgets,
 } from "./canvas";
 import { GitHubMark, Logo } from "./brand";
+import { FineTuning } from "./FineTuning";
 import { Inspector } from "./Inspector";
 import { download } from "./Results";
 import { saveResult } from "./save";
@@ -51,6 +52,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
   const savedContent = useRef("");
   const activeBenchmark = useRef<string | null>(null);
   const stopping = useRef(false);
+  const [page, setPage] = useState<"pipelines" | "finetuning">("pipelines");
   const [wide, setWide] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const { screenToFlowPosition, fitView } = useReactFlow();
@@ -98,6 +100,12 @@ function Editor({ catalog }: { catalog: Catalog }) {
     const box = document.querySelector(".canvas")!.getBoundingClientRect();
     const jitter = (nodes.length % 5) * 24;
     add(type, screenToFlowPosition({ x: box.x + box.width / 2 + jitter, y: box.y + box.height / 2 + jitter }));
+  };
+  const useTrained = (params: Params) => {
+    const lowest = Math.max(0, ...nodes.map((n) => n.position.y + 130));
+    const left = Math.min(...nodes.map((n) => n.position.x), 0);
+    setNodes((all) => [...all.map((n) => ({ ...n, selected: false })), { ...makeNode("local_model", { x: left, y: lowest }, params), selected: true }]);
+    setPage("pipelines");
   };
   const drop = (e: DragEvent) => {
     const type = e.dataTransfer.getData(DRAG_TYPE);
@@ -249,11 +257,16 @@ function Editor({ catalog }: { catalog: Catalog }) {
 
   return (
     <CanvasContext.Provider value={context}>
-      <div className={`app ${node ? "inspecting" : ""} ${wide ? "wide" : ""}`}>
+      <div className={`app ${page} ${node ? "inspecting" : ""} ${wide ? "wide" : ""}`}>
         <header className="topbar">
           <Logo />
           <h1>Text2Cypher-Composer</h1>
           <a className="github" href="https://github.com/BioDataUniMI/text2cypher-composer" target="_blank" rel="noreferrer" aria-label="GitHub repository" title="GitHub repository"><GitHubMark /></a>
+          <nav className="pages">
+            <button aria-current={page === "pipelines" ? "page" : undefined} onClick={() => setPage("pipelines")}>Pipelines</button>
+            <button aria-current={page === "finetuning" ? "page" : undefined} onClick={() => setPage("finetuning")}>Fine-tuning</button>
+          </nav>
+          {page === "pipelines" && <>
           <select aria-label="Pipeline" value={`${source.kind}:${source.name}`} onChange={(e) => choose(e.target.value)}>
             {Object.keys(files).length > 0 && (
               <optgroup label="Your files">
@@ -272,7 +285,9 @@ function Editor({ catalog }: { catalog: Catalog }) {
           <button className="primary" disabled={busy || !upToDate || !ready.length} onClick={runAll}>
             <Play aria-hidden />{busy ? "Running…" : ready.length > 1 ? `Run ${ready.length} pipelines` : "Run"}
           </button>
+          </>}
         </header>
+        {page === "finetuning" ? <FineTuning onUse={useTrained} /> : <>
         <nav className="toolbox" aria-label="Widgets">
           {catalog.categories.map((category) => (
             <section key={category}>
@@ -308,6 +323,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
         ) : (
           <aside className="inspector"><p className="note">Select a widget to change its settings and see its results.</p></aside>
         )}
+        </>}
       </div>
     </CanvasContext.Provider>
   );

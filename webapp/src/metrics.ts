@@ -35,3 +35,10 @@ export function pairs(a: BenchmarkRow[], b: BenchmarkRow[]): [BenchmarkRow, Benc
 
 /** The benchmark's averages as rows, for the chart widgets. */
 export const metricRows = (b: BenchmarkRun): Row[] => metrics(b.rows, b.summary?.k ?? 1).map(([metric, mean]) => ({ metric, mean }));
+
+/** Seconds as people say them: 45 s, 12 min, 3 h 5 min. */
+export function duration(seconds: number): string {
+  if (seconds < 60) return `${Math.round(seconds)} s`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+}
