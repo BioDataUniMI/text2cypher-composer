@@ -1,9 +1,9 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import {
-  addFile, canConnect, deserialize, isModified, loadSource, makeEdge, makeNode, restore, restoreFiles, restoreSource, serialize,
+  addFile, canConnect, deserialize, explainRefusal, findProblems, groupProblems, isModified, loadSource, makeEdge, makeNode, restore, restoreFiles, restoreSource, serialize,
   store, storeFiles, storeSource, TEMPLATE_NAMES, type Widgets,
 } from "./canvas";
-import type { Field, Widget } from "./types";
+import type { Field, Pipeline, Widget } from "./types";
 
 const widget = (type: string, output: string | null, required: string[] = [], optional: string[] = [], fields: Partial<Field>[] = []) =>
   [type, { type, output, required, optional, fields, label: type, category: "", description: "", multiple: false } as Widget] as const;
@@ -38,6 +38,24 @@ test("connections follow the widgets' inputs and outputs", () => {
   expect(canConnect(widgets, "question", "schema")).toBe(false);
   expect(canConnect(widgets, "table_view", "generate")).toBe(false);
   expect(canConnect(widgets, "", "generate")).toBe(false);
+});
+
+test("a refused connection says why", () => {
+  expect(explainRefusal(widgets, "generate", "model")).toBe("Connect them the other way round, from model to generate.");
+  expect(explainRefusal(widgets, "question", "neo4j")).toContain("Nothing can be connected into neo4j");
+  expect(explainRefusal(widgets, "question", "schema")).toBe("question can't be connected to schema, which only takes: database.");
+  expect(explainRefusal(widgets, "table_view", "generate")).not.toContain("null");
+});
+
+test("problems are listed once per widget, and unused widgets are pointed out", () => {
+  const nodes = ["db", "s", "spare"].map((id) => makeNode("schema", { x: 0, y: 0 }, {}, id));
+  const pipeline = { node_ids: ["db", "s"], issues: [{ node_id: "s", message: "Broken." }] } as unknown as Pipeline;
+  expect(findProblems(nodes, [pipeline, pipeline], widgets).map((p) => [p.nodeId, p.message])).toEqual([
+    ["s", "Broken."], ["spare", "Not connected to a pipeline, so it isn't used."],
+  ]);
+  expect(findProblems(nodes, [], widgets)).toEqual([]);
+  const same = (nodeId: string) => ({ nodeId, label: nodeId, message: "m" });
+  expect(groupProblems([same("a"), same("b")])).toEqual([{ nodeIds: ["a", "b"], labels: "a, b", message: "m" }]);
 });
 
 test("a saved pipeline opens the same, without its password", () => {

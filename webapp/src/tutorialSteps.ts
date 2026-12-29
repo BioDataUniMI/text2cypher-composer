@@ -38,7 +38,7 @@ export const STEPS: Step[] = [
   },
   {
     title: "Ask your question",
-    text: ["Click the Question widget and write your question in this panel. Every widget has its settings here: in Model, for example, you choose which LLM to use.", "An orange square on a widget means something is missing: click it to see what."],
+    text: ["Click the Question widget and write your question in this panel. Every widget has its settings here: in Model, for example, you choose which LLM to use.", "If something is missing or can't be combined, a message under the canvas says what to fix."],
     target: ".inspector", side: "left",
   },
   {

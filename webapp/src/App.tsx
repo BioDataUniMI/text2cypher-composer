@@ -1,5 +1,5 @@
 import {
-  Background, Controls, ReactFlow, useEdgesState, useNodesState, useReactFlow, type Connection, type Edge,
+  Background, Controls, Panel, ReactFlow, useEdgesState, useNodesState, useReactFlow, type Connection, type Edge, type OnConnectEnd,
 } from "@xyflow/react";
 import { CircleHelp, FolderOpen, Play, Save, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from "react";
@@ -7,13 +7,15 @@ import {
   benchmarkProgress, compile, getBenchmarks, getCatalog, getConnection, getModels, run as askOnce, startBenchmark, stopBenchmark, toGraph,
 } from "./api";
 import {
-  addFile, canConnect, deserialize, isModified, loadSource, makeEdge, makeNode, restore, restoreFiles, restoreSource, serialize,
+  addFile, canConnect, deserialize, explainRefusal, findProblems, groupProblems, isModified, loadSource, makeEdge, makeNode, restore, restoreFiles, restoreSource, serialize,
   store, storeFiles, storeSource, TEMPLATE_NAMES, type Source, type Widgets,
 } from "./canvas";
+import { drawCanvas } from "./canvasImage";
 import { GitHubMark, Logo } from "./brand";
 import { Connection as ConnectionPanel } from "./Connection";
 import { FineTuning } from "./FineTuning";
 import { Inspector } from "./Inspector";
+import { toPng } from "./png";
 import { download } from "./Results";
 import { saveResult } from "./save";
 import { isFirstVisit, Tutorial } from "./Tutorial";
@@ -21,6 +23,7 @@ import type { Canvas, Catalog, Models, Params, Pipeline, Run, SavedConnection, W
 import { CanvasContext, WidgetIcon, WidgetNode, type Status } from "./WidgetNode";
 
 const nodeTypes = { widget: WidgetNode };
+const SHOWN_PROBLEMS = 4;
 const DRAG_TYPE = "application/x-composer-widget";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -55,6 +58,8 @@ function Editor({ catalog }: { catalog: Catalog }) {
   useEffect(() => {
     getConnection().then(setConnection, (e) => setError(message(e)));
   }, []);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const refusalTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const savedContent = useRef("");
   const activeBenchmark = useRef<string | null>(null);
   const stopping = useRef(false);
@@ -99,6 +104,25 @@ function Editor({ catalog }: { catalog: Catalog }) {
     const replaced = (e: Edge) => e.target === c.target && (multiple ? e.source === c.source : e.label === output);
     setEdges((all) => [...all.filter((e) => !replaced(e)), makeEdge(c.source, c.target, output)]);
   }, [setEdges, typeOf, widgets]);
+
+  const refuse = useCallback((text: string | null) => {
+    clearTimeout(refusalTimer.current);
+    setRefusal(text);
+    if (text) refusalTimer.current = setTimeout(() => setRefusal(null), 10000);
+  }, []);
+  /** A connection dropped anywhere on a widget is made if possible, or else explained. */
+  const connectEnd: OnConnectEnd = useCallback((event, state) => {
+    if (state.isValid || !state.fromNode) return refuse(null);
+    const { clientX, clientY } = "changedTouches" in event ? event.changedTouches[0] : event;
+    const under = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>(".react-flow__node")?.dataset.id;
+    const other = under ?? state.toNode?.id;
+    if (!other || other === state.fromNode.id) return refuse(null);
+    const [source, target] = state.fromHandle?.type === "target" ? [other, state.fromNode.id] : [state.fromNode.id, other];
+    if (canConnect(widgets, typeOf(source), typeOf(target))) {
+      refuse(null);
+      connect({ source, target, sourceHandle: null, targetHandle: null });
+    } else refuse(explainRefusal(widgets, typeOf(source), typeOf(target)));
+  }, [connect, refuse, typeOf, widgets]);
 
   const add = (type: string, position: { x: number; y: number }) => {
     const node = { ...makeNode(type, position), selected: true };
@@ -167,6 +191,16 @@ function Editor({ catalog }: { catalog: Catalog }) {
     savedContent.current = content;
     download(`${source.name}.json`, content, "application/json");
     if (source.kind === "file") setFiles(addFile(files, source.name, content));
+  };
+
+  const exportImage = async (format: string) => {
+    try {
+      const drawing = drawCanvas();
+      if (format === "svg") download(`${source.name}.svg`, drawing.svg, "image/svg+xml");
+      else download(`${source.name}-${format}dpi.png`, await toPng(drawing, Number(format)), "image/png");
+    } catch (e) {
+      setError(message(e));
+    }
   };
 
   const ready = pipelines.filter((p) => !p.issues.length);
@@ -260,6 +294,8 @@ function Editor({ catalog }: { catalog: Catalog }) {
     return { widgets, status, captions };
   }, [captions, pipelines, runs, widgets]);
 
+  const problems = useMemo(() => findProblems(nodes, pipelines, widgets), [nodes, pipelines, widgets]);
+  const grouped = groupProblems(problems);
   const selected = nodes.filter((n) => n.selected);
   const node = selected.length === 1 ? selected[0] : null;
 
@@ -316,15 +352,39 @@ function Editor({ catalog }: { catalog: Catalog }) {
         <main className="canvas" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
           {(error ?? compileError) && <p className="banner" role="alert">{error ?? compileError}{error && <button className="small" onClick={() => setError(null)}>Close</button>}</p>}
           <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
-            onConnect={connect} isValidConnection={isValid} connectionRadius={40} deleteKeyCode={["Delete", "Backspace"]}
+            onConnect={connect} onConnectEnd={connectEnd} autoPanOnConnect={false} isValidConnection={isValid} connectionRadius={40} deleteKeyCode={["Delete", "Backspace"]}
             fitView fitViewOptions={{ padding: 0.15, maxZoom: 1 }} minZoom={0.3}>
             <Background />
             <Controls showInteractive={false} />
+            {nodes.length > 0 && (
+              <Panel position="top-right">
+                <select aria-label="Export the canvas as an image" value="" onChange={(e) => exportImage(e.target.value)}>
+                  <option value="" disabled>Export image</option>
+                  <option value="svg">SVG</option>
+                  {[200, 300, 400].map((dpi) => <option key={dpi} value={dpi}>PNG, {dpi} dpi</option>)}
+                </select>
+              </Panel>
+            )}
           </ReactFlow>
+          {(refusal || problems.length > 0) && (
+            <div className="problems">
+              <div role="status">{refusal && <p><strong>Not connected.</strong> {refusal}</p>}</div>
+              {problems.length > 0 && (
+                <ul aria-label="To fix">
+                  {grouped.slice(0, SHOWN_PROBLEMS).map((p) => (
+                    <li key={p.message}>
+                      <button onClick={() => setNodes((all) => all.map((n) => ({ ...n, selected: n.id === p.nodeIds[0] })))}><strong>{p.labels}:</strong> {p.message}</button>
+                    </li>
+                  ))}
+                  {grouped.length > SHOWN_PROBLEMS && <li className="more">and {grouped.length - SHOWN_PROBLEMS} more</li>}
+                </ul>
+              )}
+            </div>
+          )}
           {!nodes.length && <p className="empty">Drag widgets here, or choose a pipeline from the list above.</p>}
         </main>
         {node ? (
-          <Inspector key={node.id} node={node} widget={widgets.get(node.data.type)!} catalog={catalog} models={models} connection={connection} pipelines={pipelines} runs={runs}
+          <Inspector key={node.id} node={node} widget={widgets.get(node.data.type)!} catalog={catalog} models={models} connection={connection} problems={problems} pipelines={pipelines} runs={runs}
             names={context.captions} wide={wide} onWide={setWide}
             onChange={(params) => setNodes((all) => all.map((n) => (n.id === node.id ? { ...n, data: { ...n.data, params } } : n)))}
             onSave={(run, id) => save(node.data.type, node.data.params, run, id)}

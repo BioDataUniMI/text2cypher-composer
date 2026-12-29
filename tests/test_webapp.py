@@ -113,6 +113,15 @@ def test_invalid_pipelines_are_reported_on_the_widget(nodes, edges, node_id):
     assert node_id in [i for i, _ in messages(compile_one(nodes, edges))]
 
 
+def test_alternative_retry_widgets_are_named_in_the_message():
+    # the table still connected to the first one is only a consequence: it isn't mentioned
+    edges = [*SCHEMA_EDGES, "g>a", "a>b", "a>t"]
+    chain = lambda **nodes: messages(compile_one({**SCHEMA, "t": ("table_view", {}), **nodes}, edges))  # noqa: E731
+    ((node, message),) = chain(a=("rescue", {}), b=("cascade", {}))
+    assert node == "b" and message.startswith("It can't be used together with Rescue")
+    assert chain(a=("rescue", {}), b=("rescue", {})) == [("b", "Only one Rescue can be used.")]
+
+
 def test_python_export_is_valid_and_has_no_password():
     pipeline = compile_one({**RAG, **SCHEMA, "re": ("rescue", {})}, ["d>r", "r>g", *SCHEMA_EDGES, "g>re"])
     code = to_python(pipeline)

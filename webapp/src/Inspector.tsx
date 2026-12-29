@@ -2,6 +2,7 @@ import { Download, Maximize2, Minimize2, Trash2 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { getEndpointModels } from "./api";
 import { BenchmarkPicker } from "./Benchmark";
+import type { Problem } from "./canvas";
 import { columnNames, flatten } from "./chartData";
 import { Compare } from "./Compare";
 import { metricRows } from "./metrics";
@@ -133,6 +134,7 @@ interface Props {
   catalog: Catalog;
   models: Models | null;
   connection: SavedConnection | null;
+  problems: Problem[];
   pipelines: Pipeline[];
   runs: Record<string, Run>;
   names: Map<string, string>;
@@ -143,13 +145,13 @@ interface Props {
   onSave: (run: Run, pipelineId: string) => Promise<string>;
 }
 
-export function Inspector({ node, widget, catalog, models, connection, pipelines, runs, names, wide, onWide, onChange, onDelete, onSave }: Props) {
+export function Inspector({ node, widget, catalog, models, connection, problems, pipelines, runs, names, wide, onWide, onChange, onDelete, onSave }: Props) {
   const params = node.data.params;
   const valueOf = (f: Field) => (f.name in params ? params[f.name] : f.default);
   const visible = widget.fields.filter((f) =>
     Object.entries(f.show_if ?? {}).every(([name, allowed]) => allowed.includes(String(valueOf(widget.fields.find((x) => x.name === name)!)))),
   );
-  const issues = [...new Set(pipelines.flatMap((p) => p.issues.filter((i) => i.node_id === node.id).map((i) => i.message)))];
+  const issues = problems.filter((p) => p.nodeId === node.id).map((p) => p.message);
   const isStale = (id: string, r: Run) => pipelines.find((p) => p.generate_id === id)?.code !== r.code;
   // widgets added after a run that didn't change the pipeline show its result too
   const covers = (id: string, r: Run) => (isStale(id, r) ? r.nodeIds : pipelines.find((p) => p.generate_id === id)!.node_ids);

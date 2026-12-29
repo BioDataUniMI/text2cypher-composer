@@ -1225,8 +1225,8 @@ the saved password.
   Generate Cypher make `"Schema+RAG"`; with neither it's `"vanilla"`. RAG judge, Rescue, Cascade,
   Adaptive RAG and Self-verification widgets map to the `run()` options of the same name.
 - **Same results as the library.** The canvas is translated into one `run()` call per Generate
-  Cypher widget, so a pipeline can do what `run()` can, and combinations it doesn't allow are
-  flagged on the widget. "Copy as Python" gives the equivalent script.
+  Cypher widget, so a pipeline can do what `run()` can. Combinations it doesn't allow, such as Rescue
+  with Cascade, and connections that can't be made are explained under the canvas. "Copy as Python" gives the equivalent script.
 - **Tables and charts are automatic.** Table shows the rows, sortable and exportable as CSV. Chart
   picks a number, bars, a line, a scatter plot or a histogram from the columns' types; type and
   columns can also be set by hand. This happens in the browser, without any LLM call.
@@ -1255,6 +1255,8 @@ the saved password.
   the result, the pipeline and its Python code) download files on request or after every run.
 - **Save and Open** at the top store the pipeline itself, as a JSON file. The list at the top holds the examples and the files you opened,
   and shows the one you're working on.
+- **Export image**, on the canvas, saves the whole pipeline as an SVG or as a PNG at 200, 300 or 400 dpi,
+  for papers and slides.
 - **Several pipelines** can share a canvas, to try techniques on the same question. Connect their
   results to a Compare widget to see side by side their rows (which are shared, which aren't, and
   the Jaccard and coverage metrics of [`evaluate_technique`](#bulk-evaluation)), queries, charts,
