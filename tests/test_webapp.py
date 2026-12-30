@@ -1014,6 +1014,29 @@ def test_assistant_answers_come_with_their_proposal(client, chat):
     assert [(c["node_id"], c["before"], c["value"]) for c in structured["changes"]] == [("s", "exact_match", "enhanced")]
 
 
+@pytest.mark.parametrize("answer, shown", [
+    ("Language: English\n\nConnect the model.", "Connect the model."),
+    ("**Language:** Italian\nCollega il modello.", "Collega il modello."),
+    ("\nIdioma: Español.\r\n\r\nConecta el modelo.", "Conecta el modelo."),
+    ("Language: Chinese (Simplified)\n\nOK", "OK"),
+    ("Connect the model.", "Connect the model."),  # the line is missing
+    ("Language: English. Connect the model.", "Language: English. Connect the model."),  # never lose part of an answer
+    ("Two things:\nLanguage: English\nMode: schema", "Two things:\nLanguage: English\nMode: schema"),
+    ("Language models write the query.\nThen it runs.", "Language models write the query.\nThen it runs."),
+])
+def test_endpoint_models_name_the_language_first(client, chat, answer, shown):
+    chat.endpoint.invoke.return_value.content = answer
+    assert ask_assistant(client, model=CHAT_ENDPOINT).json()["answer"] == shown
+    assert "Language: English" in chat.endpoint.invoke.call_args.args[0][0].content
+
+
+def test_an_answer_with_only_the_language_is_no_answer(client, chat):
+    chat.endpoint.invoke.return_value.content = "Language: English"
+    assert ask_assistant(client, model=CHAT_ENDPOINT).status_code == 400
+    ask_assistant(client)  # structured answers have a field for it
+    assert "Start with a line naming the language" not in chat.invoke.call_args.args[0][0].content
+
+
 def test_a_broken_proposal_never_reaches_the_user(client, chat):
     chat.endpoint.invoke.return_value.content = "Do this.\n```changes\n[{oops"
     assert ask_assistant(client, model=CHAT_ENDPOINT).json() == {"answer": "Do this.", "changes": []}

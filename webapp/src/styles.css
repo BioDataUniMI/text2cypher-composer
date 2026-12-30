@@ -242,3 +242,5 @@ button.link { display: inline; padding: 0; border: 0; background: none; color: v
 
 .app.finetuning .assistant-question { right: 16px; }
 @media (min-width: 900px) { .app.finetuning.assisted .page { margin-right: 412px; width: auto; } }
+
+.canvas-actions { display: flex; gap: 8px; }

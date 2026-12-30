@@ -1258,6 +1258,8 @@ the saved password.
   the result, the pipeline and its Python code) download files on request or after every run.
 - **Save and Open** at the top store the pipeline itself, as a JSON file. The list at the top holds the examples and the files you opened,
   and shows the one you're working on.
+- **Clear all**, on the canvas, removes every widget and connection and starts a new pipeline. It asks first
+  if there are unsaved changes. The files you opened and the saved Neo4j connection stay.
 - **Export image**, on the canvas, saves the whole pipeline as an SVG or as a PNG at 200, 300 or 400 dpi,
   for papers and slides.
 - **Assistant.** It explains the app, looks for what's wrong with your pipeline and suggests how to improve

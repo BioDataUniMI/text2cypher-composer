@@ -101,9 +101,12 @@ export function restore(widgets: Widgets): Canvas | null {
 
 /** Where the pipeline on the canvas came from: a built-in example, or a file the user opened. */
 export interface Source {
-  kind: "example" | "file";
+  kind: "example" | "file" | "new";
   name: string;
 }
+
+/** What the canvas becomes when cleared: not a file, so saving it later never replaces one. */
+export const NEW: Source = { kind: "new", name: "New pipeline" };
 
 const FILES_KEY = "text2cypher-composer.files";
 const SOURCE_KEY = "text2cypher-composer.source";
@@ -129,13 +132,14 @@ export function addFile(files: Files, name: string, content: string): Files {
 
 export function restoreSource(files: Files): Source {
   const source = read<Source | null>(SOURCE_KEY, null);
+  if (source?.kind === "new") return NEW;
   const known = source && (source.kind === "file" ? source.name in files : source.name in TEMPLATES);
   return known ? source : { kind: "example", name: TEMPLATE_NAMES[0] };
 }
 export const storeSource = (source: Source) => localStorage.setItem(SOURCE_KEY, JSON.stringify(source));
 
 export const loadSource = (source: Source, files: Files, widgets: Widgets): Canvas =>
-  source.kind === "file" ? deserialize(files[source.name], widgets) : fromTemplate(source.name, widgets);
+  source.kind === "new" ? { nodes: [], edges: [] } : source.kind === "file" ? deserialize(files[source.name], widgets) : fromTemplate(source.name, widgets);
 
 /** Whether switching pipeline would lose something. Moving widgets around doesn't count. */
 export function isModified(canvas: Canvas, original: Canvas, widgets: Widgets): boolean {
