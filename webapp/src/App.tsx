@@ -1,14 +1,14 @@
 import {
   Background, Controls, Panel, ReactFlow, useEdgesState, useNodesState, useReactFlow, type Connection, type Edge, type OnConnectEnd,
 } from "@xyflow/react";
-import { CircleHelp, FolderOpen, MessageCircle, Play, Save, Square } from "lucide-react";
+import { CircleHelp, FolderOpen, MessageCircle, Play, Save, Square, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import {
   benchmarkProgress, compile, getBenchmarks, getCatalog, getConnection, getModels, run as askOnce, startBenchmark, stopBenchmark, toGraph,
 } from "./api";
 import { Assistant, AssistantQuestion } from "./Assistant";
 import {
-  addFile, canConnect, deserialize, explainRefusal, findProblems, groupProblems, isModified, loadSource, makeEdge, makeNode, restore, restoreFiles, restoreSource, serialize,
+  addFile, canConnect, deserialize, explainRefusal, findProblems, groupProblems, isModified, loadSource, makeEdge, makeNode, NEW, restore, restoreFiles, restoreSource, serialize,
   store, storeFiles, storeSource, TEMPLATE_NAMES, type Source, type Widgets,
 } from "./canvas";
 import { drawCanvas } from "./canvasImage";
@@ -154,10 +154,10 @@ function Editor({ catalog }: { catalog: Catalog }) {
   useEffect(() => storeFiles(files), [files]);
   useEffect(() => storeSource(source), [source]);
 
-  const confirmReplace = () =>
+  const confirmReplace = (question = "Replace it anyway?") =>
     serialize({ nodes, edges }, widgets) === savedContent.current ||
     !isModified({ nodes, edges }, loadSource(source, files, widgets), widgets) ||
-    confirm(`Your changes to "${source.name}" haven't been saved. Replace it anyway?`);
+    confirm(`Your changes to "${source.name}" haven't been saved. ${question}`);
   const load = (canvas: Canvas, from: Source) => {
     setSource(from);
     setNodes(canvas.nodes);
@@ -196,6 +196,12 @@ function Editor({ catalog }: { catalog: Catalog }) {
     savedContent.current = content;
     download(`${source.name}.json`, content, "application/json");
     if (source.kind === "file") setFiles(addFile(files, source.name, content));
+  };
+
+  const clear = () => {
+    if (!confirmReplace("Clear the canvas anyway?")) return;
+    load({ nodes: [], edges: [] }, NEW);
+    refuse(null);
   };
 
   const exportImage = async (format: string) => {
@@ -334,6 +340,7 @@ function Editor({ catalog }: { catalog: Catalog }) {
                 {Object.keys(files).reverse().map((name) => <option key={name} value={`file:${name}`}>{name}</option>)}
               </optgroup>
             )}
+            {source.kind === "new" && <option value={`new:${NEW.name}`}>{NEW.name}</option>}
             <optgroup label="Examples">
               {TEMPLATE_NAMES.map((name) => <option key={name} value={`example:${name}`}>{name}</option>)}
             </optgroup>
@@ -379,7 +386,8 @@ function Editor({ catalog }: { catalog: Catalog }) {
             <Background />
             <Controls showInteractive={false} />
             {nodes.length > 0 && (
-              <Panel position="top-right">
+              <Panel position="top-right" className="canvas-actions">
+                <button disabled={busy} title="Remove all widgets and connections" onClick={clear}><Trash2 aria-hidden />Clear all</button>
                 <select aria-label="Export the canvas as an image" value="" onChange={(e) => exportImage(e.target.value)}>
                   <option value="" disabled>Export image</option>
                   <option value="svg">SVG</option>

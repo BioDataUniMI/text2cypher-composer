@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import {
-  addFile, canConnect, deserialize, explainRefusal, findProblems, groupProblems, isModified, loadSource, makeEdge, makeNode, restore, restoreFiles, restoreSource, serialize,
+  addFile, canConnect, deserialize, explainRefusal, findProblems, groupProblems, isModified, loadSource, makeEdge, makeNode, NEW, restore, restoreFiles, restoreSource, serialize,
   store, storeFiles, storeSource, TEMPLATE_NAMES, type Widgets,
 } from "./canvas";
 import type { Field, Pipeline, Widget } from "./types";
@@ -110,6 +110,16 @@ test("the current pipeline is remembered while its file is listed", () => {
   storeSource({ kind: "file", name: "a" });
   expect(restoreSource({ a: "" })).toEqual({ kind: "file", name: "a" });
   expect(restoreSource({})).toEqual({ kind: "example", name: TEMPLATE_NAMES[0] });
+});
+
+test("a cleared canvas stays empty when the page is reloaded, and isn't a change to save", () => {
+  storeSource(NEW);
+  store({ nodes: [], edges: [] }, widgets);
+  const source = restoreSource({ a: "" });
+  expect(source).toEqual(NEW);
+  expect(restore(widgets)).toEqual({ nodes: [], edges: [] });
+  expect(isModified({ nodes: [], edges: [] }, loadSource(source, {}, widgets), widgets)).toBe(false);
+  expect(isModified(canvas(), loadSource(source, {}, widgets), widgets)).toBe(true);
 });
 
 test("damaged browser storage is ignored", () => {
