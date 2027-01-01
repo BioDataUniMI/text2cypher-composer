@@ -176,6 +176,50 @@ def test_llm_prune_nodes_only_ignores_relationship_types():
     assert pruned["relationships"] == []
 
 
+# Like many real graphs: only some relationship types have properties, so `rel_props` lists just those.
+MIXED_REL_SCHEMA = {
+    "node_props": {
+        "Gene": [{"property": "Label", "type": "STRING"}],
+        "Pathway": [{"property": "Label", "type": "STRING"}],
+        "Cancer": [{"property": "Label", "type": "STRING"}],
+    },
+    "relationships": [
+        {"start": "Gene", "type": "PART_OF", "end": "Pathway"},
+        {"start": "Gene", "type": "MUTATED_IN", "end": "Cancer"},
+        {"start": "Gene", "type": "BIOMARKER_FOR", "end": "Cancer"},
+    ],
+    "rel_props": {"PART_OF": [{"property": "score", "type": "FLOAT"}]},
+    "metadata": {},
+}
+
+
+def _kept_types(pruned):
+    return [r["type"] for r in pruned["relationships"]]
+
+
+def test_llm_prune_keeps_selected_types_with_and_without_properties():
+    selection = SchemaSelection(
+        node_labels=["Gene", "Pathway", "Cancer"], relationship_types=["PART_OF", "MUTATED_IN"]
+    )
+    pruned = llm_prune(MIXED_REL_SCHEMA, "irrelevant text", _FakeStructuredOutputLLM(selection))
+    assert _kept_types(pruned) == ["PART_OF", "MUTATED_IN"]
+    assert pruned["rel_props"] == MIXED_REL_SCHEMA["rel_props"]
+
+
+def test_llm_prune_applies_a_selection_of_only_types_without_properties():
+    selection = SchemaSelection(node_labels=["Gene", "Cancer"], relationship_types=["MUTATED_IN"])
+    pruned = llm_prune(MIXED_REL_SCHEMA, "irrelevant text", _FakeStructuredOutputLLM(selection))
+    # BIOMARKER_FOR also connects Gene and Cancer, but wasn't selected
+    assert _kept_types(pruned) == ["MUTATED_IN"]
+    assert pruned["rel_props"] == {}
+
+
+def test_llm_prune_still_ignores_types_not_in_the_schema():
+    selection = SchemaSelection(node_labels=["Gene", "Cancer"], relationship_types=["INVENTED"])
+    pruned = llm_prune(MIXED_REL_SCHEMA, "irrelevant text", _FakeStructuredOutputLLM(selection))
+    assert _kept_types(pruned) == ["MUTATED_IN", "BIOMARKER_FOR"]
+
+
 def test_resolve_cascade_mode_levels_exact_match_three_rungs_in_order():
     with patch("text2cypher_composer.schema_modes.get_structured_schema", return_value=STRUCTURED_SCHEMA) as get_structured, \
          patch("text2cypher_composer.schema_modes.get_schema") as get_schema:

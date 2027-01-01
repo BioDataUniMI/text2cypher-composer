@@ -116,7 +116,9 @@ def _apply_selection(
 
     relationships = structured_schema.get("relationships", []) or []
     rel_props = structured_schema.get("rel_props", {}) or {}
-    selected_rel_types = set(relationship_types) & set(rel_props.keys())
+    # `rel_props` only lists types that have properties, so types are also read from `relationships`
+    known_rel_types = set(rel_props) | {r.get("type") for r in relationships}
+    selected_rel_types = set(relationship_types) & known_rel_types
 
     if selected_rel_types:
         pruned_relationships = [r for r in relationships if r.get("type") in selected_rel_types]
