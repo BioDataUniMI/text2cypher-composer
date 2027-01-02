@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+import yaml
 from langchain_core.runnables import RunnableLambda
 
 from text2cypher_composer.schema import format_schema
@@ -10,6 +11,7 @@ from text2cypher_composer.schema_modes import (
     _merge_structured,
     exact_match_prune,
     expand_labels_by_hops,
+    ie_prune,
     llm_prune,
     llm_prune_nodes_only,
     mask_entities,
@@ -20,6 +22,7 @@ from text2cypher_composer.schema_modes import (
     schema_delta,
     similarity_prune,
     similarity_prune_nodes_only,
+    structured_schema_to_linkml,
     two_hop_expansion_prune,
 )
 from text2cypher_composer.techniques import DEFAULT_SCHEMA_COMPONENTS, CascadeModeLevel
@@ -218,6 +221,34 @@ def test_llm_prune_still_ignores_types_not_in_the_schema():
     selection = SchemaSelection(node_labels=["Gene", "Cancer"], relationship_types=["INVENTED"])
     pruned = llm_prune(MIXED_REL_SCHEMA, "irrelevant text", _FakeStructuredOutputLLM(selection))
     assert _kept_types(pruned) == ["MUTATED_IN", "BIOMARKER_FOR"]
+
+
+@pytest.mark.parametrize(
+    "prune",
+    [exact_match_prune, lambda *args, **kwargs: ner_exact_match_prune(*args, _FakeNLP(), **kwargs)],
+    ids=["exact_match", "ner_exact_match"],
+)
+def test_exact_match_relationship_types_match_types_without_properties(prune):
+    question = "Which genes are mutated cancer genes?"
+    pruned = prune(MIXED_REL_SCHEMA, question, components=["entity_types", "relationship_types"])
+    assert _kept_types(pruned) == ["MUTATED_IN"]
+    # without relationship_types, every relationship between the matched labels is kept, as before
+    assert _kept_types(prune(MIXED_REL_SCHEMA, question)) == ["MUTATED_IN", "BIOMARKER_FOR"]
+
+
+def test_ie_prune_asks_for_and_keeps_types_without_properties():
+    components = ["entity_types", "relationship_types", "relationship_properties"]
+    classes = yaml.safe_load(structured_schema_to_linkml(MIXED_REL_SCHEMA, components))["classes"]
+    assert classes["MUTATED_IN"]["slot_usage"]["subject"] == {"range": "Gene"}
+    assert classes["MUTATED_IN"]["slot_usage"]["object"] == {"range": "Cancer"}
+    assert classes["MUTATED_IN"]["attributes"] == {}
+    assert "MUTATED_IN__Predicate" in classes
+
+    def engine(_schema_yaml, _question):
+        return {name: {"mentions": [{"label": "x"}]} for name in ("Gene", "Cancer", "MUTATED_IN")}
+
+    pruned = ie_prune(MIXED_REL_SCHEMA, "irrelevant text", engine, components=components)
+    assert _kept_types(pruned) == ["MUTATED_IN"]
 
 
 def test_resolve_cascade_mode_levels_exact_match_three_rungs_in_order():

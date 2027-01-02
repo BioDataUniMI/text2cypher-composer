@@ -67,6 +67,17 @@ def _normalize_components(components: Iterable[SchemaComponentLike]) -> "set[Sch
     return {SchemaComponent(c) for c in components}
 
 
+def _relationship_type_names(structured_schema: Dict[str, Any]) -> List[str]:
+    """Every relationship type in the schema, including the ones without properties.
+
+    `rel_props` only lists types that have at least one property, so types are also read from
+    `relationships`. Those in `rel_props` come first, then the others in schema order.
+    """
+    rel_props = structured_schema.get("rel_props", {}) or {}
+    relationships = structured_schema.get("relationships", []) or []
+    return list(dict.fromkeys([*rel_props, *(r["type"] for r in relationships if r.get("type"))]))
+
+
 def _filter_props(
     all_props: Dict[str, List[Dict[str, Any]]],
     keep: Optional[Dict[str, List[str]]],
@@ -116,9 +127,7 @@ def _apply_selection(
 
     relationships = structured_schema.get("relationships", []) or []
     rel_props = structured_schema.get("rel_props", {}) or {}
-    # `rel_props` only lists types that have properties, so types are also read from `relationships`
-    known_rel_types = set(rel_props) | {r.get("type") for r in relationships}
-    selected_rel_types = set(relationship_types) & known_rel_types
+    selected_rel_types = set(relationship_types) & set(_relationship_type_names(structured_schema))
 
     if selected_rel_types:
         pruned_relationships = [r for r in relationships if r.get("type") in selected_rel_types]
@@ -387,7 +396,7 @@ def exact_match_prune(
     mentioned_nodes = [n for n in node_props if _mentioned(n, q_tokens)]
 
     mentioned_rel_types = (
-        [t for t in rel_props if _mentioned(t, q_tokens)]
+        [t for t in _relationship_type_names(structured_schema) if _mentioned(t, q_tokens)]
         if SchemaComponent.RELATIONSHIP_TYPES in components
         else []
     )
@@ -611,7 +620,8 @@ def structured_schema_to_linkml(
             if rel_type and rel_type not in first_endpoints:
                 first_endpoints[rel_type] = (r.get("start"), r.get("end"))
 
-        for rel_type, props in rel_props.items():
+        for rel_type in _relationship_type_names(structured_schema):
+            props = rel_props.get(rel_type, [])
             start, end = first_endpoints.get(rel_type, (None, None))
             predicate_class = f"{rel_type}__Predicate"
             rel_class: Dict[str, Any] = {
@@ -685,7 +695,7 @@ def ie_prune(
     node_labels = [n for n in node_props if _extraction_mentions(extraction, n)]
 
     relationship_types = (
-        [t for t in rel_props if _extraction_mentions(extraction, t)]
+        [t for t in _relationship_type_names(structured_schema) if _extraction_mentions(extraction, t)]
         if SchemaComponent.RELATIONSHIP_TYPES in components
         else []
     )

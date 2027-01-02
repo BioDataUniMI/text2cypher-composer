@@ -93,8 +93,8 @@ thing to try.
 - How "Match on" works (exact_match and ner_exact_match only): node labels are always matched, even without entity_types, so replacing \
 entity_types with relationship_types gives the same result as adding it. Without relationship_types, every relationship \
 between two matched labels is kept. With relationship_types, if the question names some, only those are kept: good when the \
-same labels are linked by many kinds of relationship, risky when the question words the relationship differently. It only \
-sees relationship types that have properties. node_properties and relationship_properties keep only the properties the \
+same labels are linked by many kinds of relationship, risky when the question words the relationship differently. \
+node_properties and relationship_properties keep only the properties the \
 question names, or all of them if it names none: they shorten the prompt.
 - Pruning removed something needed: use Cascade, which widens the schema after each failure, or match on fewer elements.
 - enhanced and all pruning modes read the database's statistics the first time: slow on large graphs, then cached.
